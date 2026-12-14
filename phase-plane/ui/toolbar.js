@@ -18,7 +18,7 @@ export function mountToolbar(root, cardsBox, help, app) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.tool) app.setTool(b.dataset.tool);
     else if (b.dataset.tab) app.dock.toggle(b.dataset.tab);
-    else if (b.dataset.shape) { app.tool.shape = b.dataset.shape; refresh(); app.requestDraw(); }
+    else if (b.dataset.shape) { const t = app.tool; if (t.pickShape) t.pickShape(b.dataset.shape, app); else t.shape = b.dataset.shape; refresh(); app.requestDraw(); }
     else if (b.dataset.pop) togglePop(help, b);
   });
 
@@ -39,11 +39,11 @@ export function mountToolbar(root, cardsBox, help, app) {
       b.classList.toggle('on', app.dock.active === b.dataset.tab);
       b.disabled = !app.dock.available(b.dataset.tab);
     }
-    const t = app.tool, key = t.shapes ? t.id + ':' + t.shape : '';
+    const t = app.tool, key = t.shapes ? t.id + ':' + (t.shapeKey ? t.shapeKey() : t.shape) : '';
     if (key !== lastShapes) {
       lastShapes = key;
       shapes.hidden = !t.shapes;
-      shapes.innerHTML = t.shapes ? t.shapes.map(s => `<button type="button" class="tbb tbshape${s.id === t.shape ? ' on' : ''}" data-shape="${s.id}" title="${s.title || s.label}">${s.label}</button>`).join('') : '';
+      shapes.innerHTML = t.shapes ? t.shapes.map(s => `<button type="button" class="tbb tbshape${(t.shapeOn ? t.shapeOn(s.id) : s.id === t.shape) ? ' on' : ''}" data-shape="${s.id}" title="${s.title || s.label}">${s.label}</button>`).join('') : '';
     }
   }
 

@@ -80,6 +80,7 @@ const app = {
   get tool() { return tool; }, setTool, toggleLayer,
   dock: null,
   dockChanged() { toolbar.refresh(); requestDraw(true); },
+  toolbarChanged() { toolbar.refresh(); },   // a tool changed its own sub-selector state
 };
 
 // ---------- equations ----------
@@ -478,6 +479,7 @@ function fit() {
 
 document.addEventListener('keydown', e => {
   if (e.target.closest?.('math-field, input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (TOOLS.some(t => t.keydown?.(e, app))) { e.preventDefault(); return; }   // a tool's own keys (Region: P, H, Enter, …)
   const k = e.key.toLowerCase();
   const t = TOOLS.find(t => t.key === k), tab = TABS.find(t => t.key === k), layer = LAYERS.find(l => l.key === k);
   if (e.key === 'Escape') { if (!closePopovers()) setTool(TOOLS[0].id); }

@@ -289,3 +289,51 @@ canvas.tsplot, canvas.avplot { flex: 1; width: 100%; min-height: 0; display: blo
   .tsinfo { font-size: 12px; }
 }
 /* ===== end of the time-series and averaging block ===== */
+/* ---------- Region tool (ui/tools/region*.js): boundary flow colours and its card ---------- */
+/* inward / outward: green and magenta (told apart with any colour vision, and by dash pattern on the plot), clear of the
+   nullcline, manifold and fixed-point colours; along: grey, dotted */
+:root { --rg-in: #1e8a3c; --rg-out: #c0258f; --rg-along: #6b6b72; --rg-bad: var(--bad); --rg-hl: rgba(14, 116, 144, .28); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --rg-in: #63c977; --rg-out: #ef6fc8; --rg-along: #a5a5ad; --rg-hl: rgba(79, 184, 212, .3); } }
+:root[data-theme="dark"] { --rg-in: #63c977; --rg-out: #ef6fc8; --rg-along: #a5a5ad; --rg-hl: rgba(79, 184, 212, .3); }
+.tbshapes [data-shape="hole"] { margin-left: 6px; }
+.card[data-card="region"] { max-height: min(calc(100vh - 110px), 680px); overflow-y: auto; }
+@media (max-width: 760px) { .card[data-card="region"] { max-height: calc(62vh - 104px); } }
+.card .rg-state { text-transform: none; letter-spacing: 0; color: var(--accent); }
+.card .rg-curve { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; flex-wrap: wrap; row-gap: 0; }
+.card .rg-k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.card .rg-flow:not(:empty) { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--line); }
+.card .rg-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; font-size: 11.5px; color: var(--muted); }
+.card .rg-sw { width: 18px; height: 6px; vertical-align: middle; margin-right: 2px; }
+.card .rg-ins { font-size: 12px; color: var(--muted); min-width: 0; }
+.card .rg-fl { font-size: 12.5px; margin-top: 2px; }
+.card .rg-offer:not(:empty) { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin-top: 6px; }
+.card .rg-offerb { text-align: left; white-space: normal; }
+.card .rg-verdict:not(:empty) { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.card .rg-verdict.rg-old > :not(.rg-stale) { opacity: .4; pointer-events: none; }
+.card .rg-stale { font-size: 12px; color: var(--accent); }
+.card .rg-warn { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, var(--chip)); }
+.card .rg-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.card .rg-blk { font-size: 12.5px; padding: 3px 6px; border-radius: 5px; border-left: 3px solid var(--bad); background: var(--chip); cursor: pointer; }
+.card .rg-blk:hover, .card .rg-at:hover { background: color-mix(in srgb, var(--accent) 14%, var(--chip)); }
+.card .rg-where { color: var(--muted); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.card .rg-chips { display: inline-flex; flex-wrap: wrap; gap: 2px; margin-left: 4px; vertical-align: 1px; }
+.card .rg-chip { font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; padding: 0 4px; border-radius: 4px; line-height: 16px; }
+.card .rg-more { font-size: 11px; color: var(--muted); }
+.card .rg-note { font-size: 12px; color: var(--muted); }
+.card .rg-at { text-decoration: underline dotted; cursor: pointer; }
+.card details.rg-lim, .card details.rg-edit { font-size: 12px; color: var(--muted); }
+.card details.rg-edit { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--line); }
+.card details.rg-edit[hidden] { display: none; }
+.card details > summary { cursor: pointer; user-select: none; }
+.card details.rg-lim > div { margin-top: 3px; }
+.card .rg-eh { display: flex; align-items: center; gap: 8px; margin: 5px 0 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.card .rg-eh button { text-transform: none; letter-spacing: 0; }
+.card .rg-pts { max-height: 150px; overflow-y: auto; }
+.card .rg-xy { display: grid; grid-template-columns: 16px 1fr 1fr 24px; gap: 3px; align-items: center; margin-bottom: 2px; }
+.card .rg-xy.rg-r { grid-template-columns: 16px 1fr 2fr; }
+.card .rg-xy > span:first-child { font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; text-align: right; }
+.card .rg-xy input { width: 100%; min-width: 0; padding: 1px 4px; font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.card .rg-xy input.bad { border-color: var(--bad); }
+.card .rg-xy button { padding: 0 4px; }
+.card .rg-hint { font-size: 11px; color: var(--muted); }
+/* ---------- end Region tool ---------- */
