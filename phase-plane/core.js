@@ -1028,7 +1028,11 @@ function fieldSingular(b) {
 }
 const fmtPt = p => `(${fmt(p.x)}, ${fmt(p.y)})`;
 const KIND = { pole: 'a pole', jump: 'a jump', notC1: 'a corner (not C¹)', undefined: 'no value' };
-const singText = s => s.slice(0, 2).map(p => `${p.of === 'f' || p.of === 'g' ? 'the field' : p.of} has ${KIND[p.kind]} near ${fmtPt(p)}`).join('; ') + (s.length > 2 ? ` (and ${s.length - 2} more such point${s.length > 3 ? 's' : ''})` : '');
+// f and g often share a singular point, and both read as "the field": each sentence once
+const singText = s => {
+  const t = [...new Set(s.map(p => `${p.of === 'f' || p.of === 'g' ? 'the field' : p.of} has ${KIND[p.kind]} near ${fmtPt(p)}`))];
+  return t.slice(0, 2).join('; ') + (t.length > 2 ? ` (and ${t.length - 2} more such point${t.length > 3 ? 's' : ''})` : '');
+};
 
 // ±1 when the polynomial json (coefficients at the current parameters) is, term by term, c·x^(2i)·y^(2j) with every c of
 // one sign: then that is its sign everywhere, and it vanishes at most on the axes (zero: where). strict: a nonzero
@@ -1143,7 +1147,7 @@ export function gradientCheck(b) {
     res.curl = m / (sc || 1);
     ok = fn ? m <= 1e-12 * sc : m < 1e-8 * sc;
   }
-  const curlName = `∂f/∂${vars[1]} − ∂g/∂${vars[0]}`;
+  const curlName = model.polar ? 'the curl (∂(r²θ̇)/∂r − ∂ṙ/∂θ)/r' : `∂f/∂${vars[1]} − ∂g/∂${vars[0]}`;
   if (!ok) return { ...res, text: `Not a gradient system: ${curlName} reaches ${fmt(res.curl)} of the Jacobian's size in view.` };
   const why = res.how === 'identically' ? `${curlName} ≡ 0 identically` : res.how === 'parameters' ? `${curlName} = 0 at these parameter values` : `${curlName} < 10⁻⁸ relative, by finite differences`;
   const sing = fieldSingular(b);

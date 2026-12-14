@@ -143,10 +143,17 @@ test('gradient: the angle field (y, −x)/(x² + y²) is curl-free, but has circ
     const r = gradientCheck(b);
     assert.equal(r.status, 'gradient', JSON.stringify(b)); assert.equal(r.scope, 'window'); assert.equal(r.noClosedOrbits, true);
   }
+  // f and g are both singular at the origin: the text names it once, not once per component
+  const t = gradientCheck(win(0, 0, 2)).text;
+  assert.equal(t.split('the field has a pole near (0, 0)').length - 1, 1, t);
   // the same field typed in polar form: ṙ = 0, θ̇ = −1/r²
   load('0', '-\\frac{1}{r^2}', { polar: true });
   assert.equal(gradientCheck(win(0, 0, 2)).status, 'blocked');
   assert.equal(gradientCheck(win(4, 0, 1)).status, 'gradient');
+  // the text names the polar curl, not ∂f/∂θ − ∂g/∂r (f = ṙ, g = θ̇ there, and that difference is not the curl)
+  assert.match(gradientCheck(win(4, 0, 1)).text, /∂\(r²θ̇\)\/∂r − ∂ṙ\/∂θ/);
+  load('r', '1', { polar: true });
+  assert.doesNotMatch(gradientCheck(win(0, 0, 2)).text, /∂theta/);
 });
 
 test('gradient: random polynomial V → detected, V recovered up to a constant; a small non-gradient part → not', () => {

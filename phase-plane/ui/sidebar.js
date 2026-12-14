@@ -61,10 +61,12 @@ export function mountSidebar(app) {
       if (an.revX) badges += B('good', `Reversible under t→−t, ${symHtml(state.vars[0])}→−${symHtml(state.vars[0])}`, 'linear centers on the symmetry axis are true centers');
       if (an.E) {
         const e = an.E;
+        // the two tints would mix: while layer D shows the sign of div(B·f), the dE/dt tint is not drawn
+        const dOn = app.layers.find(l => l.id === 'dulac')?.enabled, tint = c => dOn ? '' : ` (${c} tint)`;
         if (e.conserved) badges += B('good', 'E is conserved ✓', 'dE/dt = 0 at all sampled points; level sets are orbits');
-        else if (e.pos === 0 && e.neg > 0) badges += B('good', 'dE/dt ≤ 0 in view: Lyapunov candidate', 'E decreases along every trajectory here (blue tint)');
-        else if (e.neg === 0 && e.pos > 0) badges += B('', 'dE/dt ≥ 0 in view', 'E increases along trajectories (red tint)');
-        else badges += B('bad', 'E is not conserved', 'tint shows where dE/dt > 0 (red) or < 0 (blue)');
+        else if (e.pos === 0 && e.neg > 0) badges += B('good', 'dE/dt ≤ 0 in view: Lyapunov candidate', `E decreases along every trajectory here${tint('blue')}`);
+        else if (e.neg === 0 && e.pos > 0) badges += B('', 'dE/dt ≥ 0 in view', `E increases along trajectories${tint('red')}`);
+        else badges += B('bad', 'E is not conserved', dOn ? `its dE/dt tint is hidden while layer D shows the sign of div${state.B.trim() ? '(B·f)' : ' f'}` : 'tint shows where dE/dt > 0 (red) or < 0 (blue)');
       }
       if (!badges) badges = `<div class="empty">No conserved quantity or symmetry detected in view${an.divNote ? ` (${an.divNote})` : ''}.</div>`;
       const C = colors();

@@ -20,6 +20,12 @@ export const PRESETS = [
   { name: 'Hopf, subcritical (polar)', polar: true, f: '\\mu r+r^3-r^5', g: '\\omega+br^2', params: { mu: [-0.1, -0.5, 0.3], omega: [1, -2, 2], b: [0, -2, 2] }, r: 1.6, bif: 'mu' },
   { name: 'Infinite-period bifurcation (polar)', polar: true, f: 'r(1-r^2)', g: '\\mu-\\sin\\theta', params: { mu: [1.2, 0, 2] }, r: 1.6, bif: 'mu' },
   { name: 'Linear center, nonlinear spiral', f: '-y+ax(x^2+y^2)', g: 'x+ay(x^2+y^2)', params: { a: [0, -1, 1] }, r: 1.4 },
+  // chapter 7: closed orbits ruled out, and limit cycles
+  { name: '7.2 Gradient system (no closed orbits)', f: '\\sin y', g: 'x\\cos y', r: 3.2 },
+  { name: '7.2.2 Dulac, B = 1/(xy) (competition)', f: 'x(2-x-y)', g: 'y(4x-x^2-3)', B: '\\frac{1}{xy}', view: [1.6, 1.4], r: 0.95 },
+  { name: '7.2.3 Dulac, B = e^(−2x)', f: 'y', g: '-x-y+x^2+y^2', B: 'e^{-2x}', view: [0.4, 0], r: 1.6 },
+  { name: '8.2 Subcritical Hopf: stable and unstable cycle', f: 'x\\left(\\mu+x^2+y^2-\\left(x^2+y^2\\right)^2\\right)-y', g: 'y\\left(\\mu+x^2+y^2-\\left(x^2+y^2\\right)^2\\right)+x', params: { mu: [-0.1, -0.3, 0.1] }, r: 1.3, bif: 'mu' },
+  { name: '7.5 Van der Pol, relaxation (Liénard plane)', f: '\\mu\\left(y-\\frac{x^3}{3}+x\\right)', g: '-\\frac{x}{\\mu}', params: { mu: [5, 0.1, 10] }, r: 2.6 },
 ];
 
 const r6 = v => +v.toPrecision(6);
@@ -30,7 +36,7 @@ export function applyPreset(p, app) {
   state.vars = p.vars ? [...p.vars] : ['x', 'y'];
   state.so = !!p.so; state.polar = !!p.polar;
   state.f = p.so ? '' : p.f;
-  state.g = p.g; state.E = p.E || '';
+  state.g = p.g; state.E = p.E || ''; state.B = p.B || '';
   state.seeds = [];
   for (const [n, [v, min, max]] of Object.entries(p.params || {})) state.params[n] = { v, min, max };
   for (const x of [...app.tools, ...app.tabs]) x.preset?.(p, app);
@@ -43,6 +49,7 @@ export function encodeState(app) {
   if (!state.so) q.set('f', state.f);
   q.set('g', state.g);
   if (state.E) q.set('E', state.E);
+  if (state.B) q.set('B', state.B);
   q.set('vars', state.vars.join(','));
   if (state.so) q.set('so', '1');
   if (state.polar) q.set('mode', 'polar');
@@ -65,7 +72,7 @@ export function decodeState(hash, app) {
   state.vars = (q.get('vars') || 'x,y').split(',');
   state.so = q.get('so') === '1';
   state.polar = q.get('mode') === 'polar';
-  state.f = q.get('f') || ''; state.g = q.get('g'); state.E = q.get('E') || '';
+  state.f = q.get('f') || ''; state.g = q.get('g'); state.E = q.get('E') || ''; state.B = q.get('B') || '';
   for (const s of (q.get('p') || '').split(';').filter(Boolean)) {
     const [n, v, min, max] = s.split(':');
     state.params[n] = { v: +v, min: +min, max: +max };

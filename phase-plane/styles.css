@@ -202,3 +202,53 @@ table.fps tr:hover td { background: var(--chip); }
   .tabbar { gap: 4px 10px; }
   #coords { display: none; }
 }
+
+/* ===== closed orbits (chapter 7): sidebar section "Closed orbits", layers L D G, legend — ui/closed-orbits.js ===== */
+:root { --cyc: #c026d3; --pot: #4d7c0f; --dtint-pos: 217, 119, 6; --dtint-neg: 22, 163, 74; --warn: #b45309; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --cyc: #e879f9; --pot: #a3e635; --dtint-pos: 251, 191, 36; --dtint-neg: 74, 222, 128; --warn: #fbbf24; }
+}
+:root[data-theme="dark"] { --cyc: #e879f9; --pot: #a3e635; --dtint-pos: 251, 191, 36; --dtint-neg: 74, 222, 128; --warn: #fbbf24; }
+#orbstat { text-transform: none; letter-spacing: 0; font-size: 12px; }
+#orbbody { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+#orbbody .arg { border-radius: 6px; }
+#orbbody .arg > summary, #orbbody div.arg { display: grid; grid-template-columns: 14px auto minmax(0, 1fr); gap: 6px; align-items: baseline; padding: 3px 6px; list-style: none; }
+#orbbody .arg > summary { cursor: pointer; }
+#orbbody .arg > summary::-webkit-details-marker { display: none; }
+#orbbody .arg > summary:hover { background: var(--chip); border-radius: 6px; }
+#orbbody .arg[open] { background: var(--chip); }
+#orbbody .mk { font-weight: 700; text-align: center; color: var(--muted); }
+#orbbody .good .mk { color: var(--good); }
+#orbbody .exists .mk { color: var(--cyc); }
+#orbbody .warn .mk { color: var(--warn); }
+#orbbody .bad .mk { color: var(--bad); }
+#orbbody .pend { color: var(--muted); }
+#orbbody .nm { font-weight: 600; white-space: nowrap; }
+#orbbody .vd { min-width: 0; }
+#orbbody .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+#orbbody .more { padding: 2px 8px 8px 26px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+#orbbody .more .how { font-style: italic; }
+#orbbody .texrow { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow-x: auto; color: var(--ink); scrollbar-width: thin; }
+#orbbody .texrow math-field { display: inline-block; flex: none; width: auto; min-height: 0; padding: 0; border: 0; background: transparent; font-size: 14px; }
+#orbbody .texrow math-field::part(virtual-keyboard-toggle) { display: none; }
+#orbbody ul.conds { list-style: none; margin: 0; padding: 0; color: var(--ink); }
+#orbbody ul.conds li { display: grid; grid-template-columns: 14px 1fr; gap: 4px; }
+#orbbody ul.conds .c-proven .mk { color: var(--good); }
+#orbbody ul.conds .c-fails .mk { color: var(--bad); }
+#orbbody table.lc { width: 100%; border-collapse: collapse; font-size: 12px; margin: 2px 0 2px; }
+#orbbody table.lc th { font-weight: 500; color: var(--muted); text-align: left; padding: 1px 4px; font-size: 11px; }
+#orbbody table.lc td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+#orbbody table.lc td.num { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; white-space: nowrap; }
+#orbbody table.lc tr[data-i] { cursor: default; }
+#orbbody table.lc .st { white-space: nowrap; }
+#orbbody table.lc tr.hl td, #orbbody table.lc tr[data-i]:hover td { background: color-mix(in srgb, var(--cyc) 14%, transparent); }
+#orbbody .lcnote { font-size: 11.5px; color: var(--muted); padding: 0 6px 0 26px; }
+.lsw { width: 22px; height: 6px; vertical-align: middle; stroke: var(--cyc); stroke-width: 2.4; fill: none; }
+#orbbody .orbwarn { border: 2px solid var(--bad); border-radius: 6px; padding: 6px 8px; color: var(--bad); font-size: 12.5px; margin-bottom: 4px; }
+#orbbody .orbwarn b { display: block; }
+#legend2 { font-size: 12px; display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 6px 0 2px; pointer-events: none; }
+#legend2:empty { display: none; }
+#legend2 span { display: inline-flex; align-items: center; gap: 5px; }
+#legend2 i { width: 16px; height: 8px; border-radius: 2px; display: inline-block; }
+@media (max-width: 760px) { #legend2 { font-size: 11px; gap: 2px 8px; } }
+/* ===== end closed orbits ===== */

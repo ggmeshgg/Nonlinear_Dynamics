@@ -30,9 +30,10 @@
   </section>
 
   <details class="grp" id="testfns">
-    <summary class="lbl">Test functions <span class="sp"></span><span class="hint"><i>E</i></span></summary>
+    <summary class="lbl">Test functions <span class="sp"></span><span class="hint"><i>E</i>, <i>B</i></span></summary>
     <div class="eq">
       <div class="lhs"><i>E</i> =</div><div class="mfslot" id="mE" data-placeholder="\text{optional: conserved qty or Lyapunov fn}"></div><div class="msg" id="eE"></div><div class="read" id="rE" hidden>read as </div>
+      <div class="lhs"><i>B</i> =</div><div class="mfslot" id="mB" data-placeholder="\text{optional: Dulac multiplier, e.g. }\frac{1}{xy}"></div><div class="msg" id="eB"></div><div class="read" id="rB" hidden>read as </div>
     </div>
   </details>
 
@@ -44,6 +45,11 @@
   <section>
     <div class="lbl">Structure</div>
     <div class="badges" id="badges"></div>
+  </section>
+
+  <section id="orbits">
+    <div class="lbl">Closed orbits <span class="sp"></span><span id="orbstat"></span></div>
+    <div id="orbbody"></div>
   </section>
 
   <section>
@@ -73,7 +79,7 @@
       <div id="layerspop" class="pop" hidden></div>
       <div class="viewbar">
         <button id="layersbtn" class="tbb" type="button" title="Layers: what is drawn on the plane" aria-expanded="false"><svg viewBox="0 0 20 20"><path d="m10 3 7 3.5-7 3.5-7-3.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m3 10 7 3.5 7-3.5M3 13.5 10 17l7-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="tbl">Layers</span></button>
-        <div id="legend"></div>
+        <div id="legend"></div><div id="legend2"></div>
       </div>
     </div>
     <div id="coords"></div>

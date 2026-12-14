@@ -10,6 +10,7 @@ import {
 import { colors, drawGrid, drawPath, drawFP } from './plane.js';
 import { PRESETS, applyPreset, encodeState, decodeState } from './state-url.js';
 import { mountSidebar, fmtEigs, fmtXY } from './sidebar.js';
+import { mountClosedOrbits } from './closed-orbits.js';
 import { mountTD } from './td.js';
 import { mountDock } from './dock.js';
 import { mountToolbar, mountLayers, closePopovers } from './toolbar.js';
@@ -31,7 +32,7 @@ const $ = id => document.getElementById(id);
 // ---------- state ----------
 
 const state = {
-  f: '', g: '', E: '', vars: ['x', 'y'], so: false, polar: false,
+  f: '', g: '', E: '', B: '', vars: ['x', 'y'], so: false, polar: false,   // B: Dulac multiplier (LaTeX)
   params: {},          // name → {v, min, max}
   seeds: [],           // user trajectories [x, y]
 };
@@ -39,6 +40,7 @@ const view = { cx: 0, cy: 0, s: 0.01 };   // s = world units per CSS px; mutated
 let model = null;                          // { f, g, E, used: [names], ... }; core.js holds it too, via use()
 let an = null;                             // the analysis of model in the current view
 let modelId = 0;
+let multB = null;                          // B compiled (compileLatex), null when empty, undefined when it does not parse
 let tool = TOOLS[0];
 let dirtyModel = true, frame = 0;   // a new analysis is due; the pending animation frame
 const pointers = new Map();
@@ -66,7 +68,7 @@ const layerOn = id => LAYERS.find(l => l.id === id).enabled;
 // The one object every tool, tab and layer receives. Read-only views of the live variables are getters.
 const app = {
   state, P, view,
-  get model() { return model; }, get an() { return an; }, get modelId() { return modelId; },
+  get model() { return model; }, get an() { return an; }, get modelId() { return modelId; }, get B() { return multB; },
   get W() { return W; }, get H() { return H; }, get DPR() { return DPR; },
   canvas: cv, ctx,
   toS, toW, bounds, radius, setRadius,
@@ -81,20 +83,20 @@ const app = {
 // ---------- equations ----------
 
 // fields are created here so the fonts path above is set before MathLive renders anything
-for (const id of ['mf', 'mg', 'mE']) {
+for (const id of ['mf', 'mg', 'mE', 'mB']) {
   const slot = $(id), m = new MathfieldElement();
   m.id = id;
   if (slot.dataset.placeholder) m.placeholder = slot.dataset.placeholder;
   slot.replaceWith(m);
 }
-const mf = $('mf'), mg = $('mg'), mE = $('mE');
+const mf = $('mf'), mg = $('mg'), mE = $('mE'), mB = $('mB');
 const lab = {};
-for (const id of ['lf', 'lg', 'rf', 'rg', 'rE']) {   // labels, and under each field how its expression was read
+for (const id of ['lf', 'lg', 'rf', 'rg', 'rE', 'rB']) {   // labels, and under each field how its expression was read
   const m = new MathfieldElement();
   m.readOnly = true; m.tabIndex = -1;
   $(id).appendChild(m); lab[id] = m;
 }
-for (const el of [mf, mg, mE]) {
+for (const el of [mf, mg, mE, mB]) {
   el.smartFence = true;
   el.addEventListener('input', () => { readFields(); rebuild(); });
 }
@@ -103,6 +105,7 @@ function readFields() {
   if (!state.so) state.f = mf.value;
   state.g = mg.value;
   state.E = mE.value;
+  state.B = mB.value;
 }
 
 function writeFields() {
@@ -111,7 +114,8 @@ function writeFields() {
   mf.classList.toggle('locked', state.so);
   mg.value = state.g;
   mE.value = state.E;
-  if (state.E) $('testfns').open = true;
+  mB.value = state.B;
+  if (state.E || state.B) $('testfns').open = true;
   $('v0').value = state.vars[0];
   $('v1').value = state.vars[1];
   $('mode').value = state.polar ? 'polar' : state.so ? 'so' : 'xy';
@@ -146,6 +150,7 @@ function rebuild() {
     ['f', state.so ? symTex(vars[1]) : state.f, mf, 'ef'],
     ['g', state.g, mg, 'eg'],
     ['E', state.E, mE, 'eE'],
+    ['B', state.B, mB, 'eB'],
   ]) {
     let tex;
     try {
@@ -166,6 +171,9 @@ function rebuild() {
   if (out.f && out.g) { model = buildModel(out.f, out.g, out.E, vars, state.polar); modelId++; }
   else if (out.f === null || out.g === null) model = null;
   use(model);
+  multB = out.B;
+  // B's symbols are parameters like E's: sliders, values in P (dulac() reads them there), saved with the rest
+  if (model && out.B) for (const n of out.B.params) if (!model.used.includes(n)) model.used.push(n);
   if (model) for (const n of model.used) if (!state.params[n]) state.params[n] = { v: 1, min: -2, max: 2 };
   renderParams();
   requestDraw(true);
@@ -310,6 +318,7 @@ function resize() {
 new ResizeObserver(resize).observe(cv);
 
 const sidebar = mountSidebar(app);
+app.ch7 = mountClosedOrbits(app);   // closed orbits: sidebar section, layers L D G, run after the analysis
 const drawTD = mountTD($('td'), app);
 app.dock = mountDock($('dock'), TABS, app);
 const toolbar = mountToolbar($('toolbar'), $('cards'), $('helppop'), app);
@@ -327,6 +336,7 @@ function draw() {
     app.dock.analyzed();
     toolbar.refresh();
     sidebar.render();
+    app.ch7.analyzed();
     renderLegend();
     saveURL();
   }
