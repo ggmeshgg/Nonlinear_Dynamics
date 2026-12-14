@@ -20,6 +20,9 @@ export const PRESETS = [
   { name: 'Hopf, subcritical (polar)', polar: true, f: '\\mu r+r^3-r^5', g: '\\omega+br^2', params: { mu: [-0.1, -0.5, 0.3], omega: [1, -2, 2], b: [0, -2, 2] }, r: 1.6, bif: 'mu' },
   { name: 'Infinite-period bifurcation (polar)', polar: true, f: 'r(1-r^2)', g: '\\mu-\\sin\\theta', params: { mu: [1.2, 0, 2] }, r: 1.6, bif: 'mu' },
   { name: 'Linear center, nonlinear spiral', f: '-y+ax(x^2+y^2)', g: 'x+ay(x^2+y^2)', params: { a: [0, -1, 1] }, r: 1.4 },
+  { name: 'Relaxation oscillation: van der Pol μ = 10 (7.5)', f: '\\mu(y-\\frac{1}{3}x^3+x)', g: '-\\frac{x}{\\mu}', params: { mu: [10, 0.5, 20] }, r: 2.6, tab: 'ts', seeds: [[0.5, 0.2]], tv: [-10, 90] },
+  { name: 'Averaging: van der Pol ε = 0.1 (7.6)', so: true, g: '-x-\\epsilon(x^2-1)y', params: { epsilon: [0.1, 0, 5] }, r: 3, tab: 'av' },
+  { name: 'Averaging: Duffing (7.6)', so: true, g: '-x-\\epsilon x^3', params: { epsilon: [0.1, 0, 1] }, r: 3, tab: 'av' },
 ];
 
 const r6 = v => +v.toPrecision(6);

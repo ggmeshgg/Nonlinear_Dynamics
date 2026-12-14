@@ -1,7 +1,10 @@
 // The bottom dock: a tab strip and one visible tab. Tabs are the objects in TABS (ui/main.js); see the
 // contract in README "UI code". The toolbar's dock buttons and the tabs' keys call toggle(id).
+// The top edge is a handle: dragging it sets the dock's height, kept for the session.
+const HKEY = 'phase-plane:dock-height';
+
 export function mountDock(root, tabs, app) {
-  root.innerHTML = `<div class="dockbar"><div class="docktabs" role="tablist"></div><div class="dockctl"></div><button class="mini dockclose" title="Close">×</button></div><div class="dockbody"></div>`;
+  root.innerHTML = `<div class="dockgrip" role="separator" aria-orientation="horizontal" aria-label="Resize the panel" title="Drag to resize (double-click: default height)"></div><div class="dockbar"><div class="docktabs" role="tablist"></div><div class="dockctl"></div><button class="mini dockclose" title="Close">×</button></div><div class="dockbody"></div>`;
   const strip = root.querySelector('.docktabs'), ctl = root.querySelector('.dockctl'), body = root.querySelector('.dockbody');
   const parts = new Map();
   let active = null;
@@ -22,12 +25,36 @@ export function mountDock(root, tabs, app) {
   root.querySelector('.dockclose').addEventListener('click', () => close());
   new ResizeObserver(() => { if (active) active.tab.resize?.(app); }).observe(body);
 
+  // height: a drag on the grip; the plot above keeps at least 120 px, the dock at least 140 px
+  const grip = root.querySelector('.dockgrip');
+  const clampH = h => Math.round(Math.max(140, Math.min(h, root.parentElement.clientHeight - 120)));
+  const setH = h => { root.style.height = h + 'px'; };
+  try { const h = +sessionStorage.getItem(HKEY); if (h > 0) setH(h); } catch { /* storage may be off */ }
+  let gdrag = null;
+  grip.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    grip.setPointerCapture(e.pointerId);
+    gdrag = { y: e.clientY, h: root.getBoundingClientRect().height };
+    grip.classList.add('on');
+    e.preventDefault();
+  });
+  grip.addEventListener('pointermove', e => { if (gdrag) setH(clampH(gdrag.h + gdrag.y - e.clientY)); });
+  const endGrip = () => {
+    if (!gdrag) return;
+    gdrag = null; grip.classList.remove('on');
+    try { sessionStorage.setItem(HKEY, parseInt(root.style.height, 10)); } catch { /* ignore */ }
+  };
+  grip.addEventListener('pointerup', endGrip);
+  grip.addEventListener('pointercancel', endGrip);
+  grip.addEventListener('dblclick', () => { root.style.height = ''; try { sessionStorage.removeItem(HKEY); } catch { /* ignore */ } });
+
   const available = tab => !tab.available || tab.available(app);
 
   function open(id) {
     const part = parts.get(id);
     if (!part || !available(part.tab)) return;
-    if (active && active !== part) hide(active);
+    if (active === part) return;
+    if (active) hide(active);
     active = part;
     root.hidden = false;
     document.body.classList.add('dock-on');
@@ -56,7 +83,11 @@ export function mountDock(root, tabs, app) {
     open, close, toggle,
     get active() { return active ? active.tab.id : null; },
     available: id => available(parts.get(id).tab),
-    // after each analysis: a tab that is no longer available (the last parameter went away) closes
-    analyzed() { if (active && !available(active.tab)) close(); },
+    // after each analysis: the strip's buttons follow availability, and a tab that is no longer available
+    // (the last parameter went away) closes
+    analyzed() {
+      for (const { tab, btn } of parts.values()) btn.disabled = !available(tab);
+      if (active && !available(active.tab)) close();
+    },
   };
 }
