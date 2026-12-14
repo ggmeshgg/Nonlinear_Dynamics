@@ -44,7 +44,7 @@ Site: https://ggmeshgg.github.io/Nonlinear_Dynamics/phase-plane/
 - **Equation forms.** ẋ, ẏ; a single second-order equation ẍ = …; or polar
   ṙ, θ̇, converted with ẋ = ṙ cos θ − r θ̇ sin θ, ẏ = ṙ sin θ + r θ̇ cos θ and
   plotted in the x, y plane.
-- **Bifurcation diagram** (key B). Sweeps one parameter over its slider range.
+- **Bifurcation diagram** (key B, a tab in the bottom dock). Sweeps one parameter over its slider range.
   Fixed points are found at 241 values and linked into branches (solid stable,
   dashed unstable, dotted saddle). Markers use the classifier's labels, not raw
   signs, so a centre branch (τ = 0 up to rounding) gets no markers: H where a
@@ -60,7 +60,7 @@ Site: https://ggmeshgg.github.io/Nonlinear_Dynamics/phase-plane/
   θ̇ keeps one sign on that circle (otherwise it is an invariant circle carrying
   fixed points, not a cycle); unstable cycles are shown too. Dragging in the
   diagram sets the parameter.
-- **Index** (key I). Press at a center and drag out the radius; drag the rim or
+- **Index** (the Region tool's circle, key I; the readout floats next to the toolbar). Press at a center and drag out the radius; drag the rim or
   the center to adjust, and a press on a fixed point centers on it exactly. The
   index is the net number of turns of the field on one counterclockwise trip
   round the circle. Arcs are halved until the field's angle moves by less than
@@ -102,9 +102,10 @@ A curve closer than about 10⁻¹⁰ R to a fixed point counts as passing throug
 
 `core.js` holds the mathematics: parsing, fixed points and their classification,
 integrators, contours, structure checks, reaction networks, limit cycles and
-the bifurcation sweep. `index.html` holds the interface and drawing and imports
-`core.js`. The Compute Engine is imported by package name: an import map in
-`index.html` points it at jsDelivr, and in Node it comes from `node_modules`.
+the bifurcation sweep. The interface is plain ES modules in `ui/` (below), with
+`index.html` for the markup and `styles.css`. The Compute Engine is imported by
+package name: an import map in `index.html` points it at jsDelivr, and in Node it
+comes from `node_modules`.
 
 `test/core.test.js` checks known answers, each from the analysis of a system
 rather than from the program's own output: what expressions mean (random ones
@@ -123,9 +124,93 @@ npm ci
 npm test
 ```
 
+## UI code
+
+The page has four places. The **sidebar** is the system and what was found about
+it: equations, test functions (E), parameters, structure, fixed points, the
+trace–determinant plane, the reaction network. The **toolbar** on the plot holds
+the pointer tools (what a press on the plane does; one is active), the dock
+toggles and help. **Cards** under the toolbar show what a drawn figure measures.
+The **dock** under the plot holds tabs such as the bifurcation diagram. Layers
+and the legend sit at the bottom left of the plot.
+
+| file | what |
+|---|---|
+| `ui/main.js` | state, rebuild and analysis, draw loop, pointer and keys, boot; registers tools and tabs |
+| `ui/plane.js` | colours and drawing helpers: grid, field, paths, fixed-point markers |
+| `ui/layers.js` | the overlay layers, in drawing order |
+| `ui/sidebar.js` | structure badges, fixed-point table, reaction network |
+| `ui/td.js` | trace–determinant inset |
+| `ui/state-url.js` | presets, URL encode/decode |
+| `ui/toolbar.js` | toolbar, cards, Layers and help popovers (built from the registries) |
+| `ui/dock.js` | the bottom dock and its tab strip |
+| `ui/tools/trajectory.js`, `ui/tools/region.js` | pointer tools |
+| `ui/tabs/bifurcation.js` | dock tab |
+
+A new feature is a new file and one line: import it in `ui/main.js` and add it
+to `TOOLS` or `TABS` (or add a layer to `ui/layers.js`). Every hook receives
+`app`, one plain object:
+
+- `app.state` — `{ f, g, E, vars, so, polar, params: {name: {v, min, max}}, seeds }`;
+  `app.P` — current parameter values (what the compiled functions read);
+  `app.model`, `app.an` (the analysis: `fps`, `ncf`, `ncg`, `hamiltonian`, `E`, …),
+  `app.modelId` (changes with the equations); `app.view` `{cx, cy, s}` (mutate in
+  place); `app.W`, `app.H`, `app.DPR`; `app.canvas`.
+- `app.toS(x, y)`, `app.toW(px, py)`, `app.bounds()`, `app.radius()`,
+  `app.setRadius(cx, cy, r)`; `app.integrate(x, y, dir, maxSteps)`,
+  `app.conservative()`, `app.fpAt(px, py)` (fixed point under a screen point).
+- `app.requestDraw(reanalyze)`, `app.saveURL()`, `app.toast(text)`,
+  `app.setParam(name, value)`, `app.setTool(id)`, `app.toggleLayer(id)`,
+  `app.tool` (active tool), `app.dock.open(id) / close() / toggle(id) / active`.
+
+`requestDraw(true)` reanalyses (model, parameters or view changed); `requestDraw()`
+only repaints. Fixed-point and drawing helpers are in `ui/plane.js`; the
+mathematics stays in `core.js`.
+
+**Pointer tool** (`TOOLS`; the first is the default, `Esc` returns to it):
+
+```js
+{ id, key /* one letter or null; toggles the tool */, label, title, help, icon /* inline SVG */,
+  shapes?: [{ id, label, title }], shape /* current shape id; the toolbar shows a sub-selector */,
+  activate(app), deactivate(app),
+  pointer(ev, app) /* ev = { type: 'down'|'move'|'up'|'cancel'|'hover', px, py, x, y, e };
+                      return true from 'down' to own the drag: then move/up/cancel come to this tool */,
+  analyzed?(app)   /* after every analysis */,
+  draw?(ctx, app, C) /* every frame, above trajectories and fixed points, active or not; C = colours */,
+  card?(app)       /* Element, HTML string or null: the card under the toolbar */,
+  save?(app) -> { urlKey: string } | null, load?(q /* URLSearchParams */, app), preset?(p, app) }
+```
+
+Pan (right or middle button, shift-drag), pinch and wheel belong to the plane and
+never reach a tool. A second finger sends `cancel`.
+
+**Dock tab** (`TABS`):
+
+```js
+{ id, key, label, title, help, icon,
+  mount(el, app, bar) /* once: el is the pane, bar the space in the tab strip for controls */,
+  available?(app)  /* false disables the toolbar button and closes the tab */,
+  show(app), hide(app), resize(app), analyzed?(app),
+  save?(app) -> { urlKey: string } | null  /* write only while shown */,
+  load?(q, app) -> true to open the tab, preset?(p, app) }
+```
+
+**Overlay layer** (`ui/layers.js`, list order = drawing order, lowest first):
+
+```js
+{ id, key /* one letter: keyboard toggle and its letter in the URL "L" */, label, enabled,
+  draw(ctx, app, C), analyzed?(app) }
+```
+
+Layers that are off are not drawn; `analyze()` also skips the work for the
+built-in ones. URL keys in use: `f g E vars so mode p view t L` (main), `ix`
+(Region circle), `bif` (Bifurcation tab). Keys in use: `F C Z Esc Tab`, `I`, `B`,
+`E V N O M`. Choose new ones that are free; an old link without a new key must
+still open the same view.
+
 ## Running
 
-Serve the folder over HTTP: `index.html` loads `core.js` as a module, which
+Serve the folder over HTTP: `index.html` loads `ui/main.js` and `core.js` as modules, which
 browsers refuse from `file://`. From the repository root, `npm run build` and
 `npm run preview` serve the whole site. MathLive and the Compute Engine load
 from jsDelivr, so an internet connection is needed.
