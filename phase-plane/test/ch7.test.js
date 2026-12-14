@@ -648,3 +648,17 @@ test('Liénard, non-polynomial g = x + sin x: holds on the sampled range only, n
   assert.equal(s.gOdd, 'proven'); assert.equal(s.fEven, 'proven'); assert.equal(s.gPos, 'sampled'); assert.equal(s.Finf, 'unknown');
   assert.match(L.text, /\[0, 3\]/);
 });
+
+test('a trajectory that reaches a stable point stops there: time does not run on while the point stands still', () => {
+  // ẋ = −x + y, ẏ = −x − y: r = e^(−t) from (1, 0). The speed test (10⁻⁷ of the view) is met at t = ln(10⁷/4) ≈ 14.7;
+  // whatever stops the integration, r(t_end) = e^(−t_end) cannot be below rounding, so t_end < 40, and the
+  // last point must still lie on the exact solution to the tolerance (10⁻⁶ of the view, with room: 10⁻⁴).
+  for (const [f, g, r0] of [['-x+y', '-x-y', 1], ['-x', '-3y', 1], ['-1000x+1000y', '-1000x-1000y', 1]]) {
+    load(f, g);
+    const s = trajectorySeries(r0, 0.5, win(0, 0, 2), 4 / 800, { maxSteps: 6000, period: false });
+    const n = s.fwd.t.length, rate = f.startsWith('-1000') ? 1000 : 1, tEnd = s.fwd.t[n - 1] * rate;
+    assert.ok(tEnd > 5 && tEnd < 40, `${f}: ended at t = ${tEnd}`);
+    assert.ok(Math.hypot(s.fwd.x[n - 1], s.fwd.y[n - 1]) < 1e-4 * 4, `${f}: ends at the fixed point`);
+    for (let k = 1; k < n; k++) assert.ok(s.fwd.t[k] > s.fwd.t[k - 1]);
+  }
+});

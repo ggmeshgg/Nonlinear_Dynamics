@@ -518,8 +518,14 @@ function integrateDP(x, y, dir, opt) {
   const { box, maxSteps, maxDist, tol, stopSpeed } = opt;
   const pts = [x, y], sx = x, sy = y;
   let h = 0.01, t = 0, left = false;
+  // At a stable point the error test passes at any step, so h grows until the method itself is unstable and the
+  // point jitters at the size of tol while t runs away. A point that has not left a ball of 50 tol in 200 steps
+  // is at rest as far as this integrator can tell: stop, and drop the steps taken inside the ball.
+  let ax = x, ay = y, an = 0;
   if (opt.times) opt.times.push(0);
   for (let n = 0, tries = 0; n < maxSteps && tries < maxSteps * 3; tries++) {
+    if (Math.hypot(x - ax, y - ay) > 50 * tol) { ax = x; ay = y; an = n; }
+    else if (n - an >= 200) { pts.length = 2 * (an + 2); if (opt.times) opt.times.length = an + 2; break; }
     const k1x = dir * fx(x, y), k1y = dir * gy(x, y), sp = Math.hypot(k1x, k1y);
     if (!(sp > stopSpeed)) break;
     h = Math.min(h, maxDist / sp);

@@ -14,7 +14,7 @@ export const PRESETS = [
   { name: 'Pitchfork bifurcation', f: '\\mu x-x^3', g: '-y', params: { mu: [0.5, -1, 1] }, r: 1.6, bif: 'mu' },
   { name: 'Transcritical bifurcation', f: '\\mu x-x^2', g: '-y', params: { mu: [0.5, -1, 1] }, r: 1.6, bif: 'mu' },
   { name: 'Glycolytic oscillator', f: '-x+ay+x^2y', g: 'b-ay-x^2y', params: { a: [0.08, 0, 0.2], b: [0.6, 0, 1.5] }, view: [1, 1.3], r: 1.6 },
-  { name: 'Glycolysis: trapping region (7.3)', f: '-x+ay+x^2y', g: 'b-ay-x^2y', params: { a: [0.08, 0, 0.2], b: [0.6, 0, 1.5] }, view: [4, 3.75], r: 4.3, region: 'glycolysis' },
+  { name: '7.3 Glycolysis: trapping region', f: '-x+ay+x^2y', g: 'b-ay-x^2y', params: { a: [0.08, 0, 0.2], b: [0.6, 0, 1.5] }, view: [4, 3.75], r: 4.3, region: 'glycolysis' },
   { name: 'Lyapunov function check', f: '-x+4y', g: '-x-y^3', E: 'x^2+4y^2', r: 1.6 },
   { name: 'Reversible system', f: 'y-y^3', g: '-x-y^2', view: [-0.4, 0], r: 1.8 },
   { name: 'Hopf, supercritical (polar)', polar: true, f: '\\mu r-r^3', g: '\\omega+br^2', params: { mu: [0.2, -0.5, 0.5], omega: [1, -2, 2], b: [0, -2, 2] }, r: 1.2, bif: 'mu' },
