@@ -822,34 +822,47 @@ function fpTable(fps) {
 
 const IX_STEP = 0.5, IX_EVALS = 3e5;
 
-// one trip with N starting samples: { index } or { fail: { kind, x, y } }
-function windingOn(cx, cy, R, N) {
-  const floor = Math.max(1e-10, 8 * Number.EPSILON * (Math.abs(cx) + Math.abs(cy) + R) / R);
+// A closed curve as the index code walks it: at(t) is the point at parameter t ∈ [0, 2π] (2π back at the start),
+// nrm(t) the outward unit normal, R = length / 2π the curve's own scale, mag the size of its coordinates (for rounding),
+// ts the parameters of its corners, if any. For a circle t is the angle.
+const circleCurve = (cx, cy, R) => ({
+  R, mag: Math.abs(cx) + Math.abs(cy), ts: [],
+  at: t => [cx + R * Math.cos(t), cy + R * Math.sin(t)],
+  nrm: t => [Math.cos(t), Math.sin(t)],
+});
+
+// What stopped the field at the point q = { t, x, y, f, g, m } of the curve C: 'fixed' if it is small there compared
+// with close by, along the curve and off it, and Newton's step says the root is here; null if it is small but the root is
+// elsewhere (ẋ = x⁹, ẏ = −y is 10⁻¹⁸ at (0.01, 0) with its root a whole radius away: Newton's step estimates the distance
+// to the root, tiny at a real zero, the size of the circle here); 'singular' if it is undefined or not small.
+function zeroKind(C, q) {
+  if (isFinite(q.m)) {
+    const d = 1e-3, R = C.R, [nx, ny] = C.nrm(q.t);
+    const around = [C.at(q.t - d), C.at(q.t + d), [q.x - d * R * nx, q.y - d * R * ny], [q.x + d * R * nx, q.y + d * R * ny]]
+      .map(([x, y]) => Math.hypot(fx(x, y), gy(x, y))).filter(isFinite);
+    if (around.length && q.m <= 1e-2 * Math.max(...around)) {
+      const h = Math.min(jacStep(q.x, q.y), 1e-3 * R), [dx, dy] = newtonStep(q.f, q.g, jacAt(q.x, q.y, h));
+      return Math.hypot(dx, dy) > 1e-6 * R ? null : 'fixed';
+    }
+  }
+  return 'singular';
+}
+
+// one trip round the circle with N starting samples: { index } or { fail: { kind, x, y } }
+function windingOn(cx, cy, R, N) { return windingCurve(circleCurve(cx, cy, R), N); }
+
+// one trip round the closed curve C with N starting samples, plus its corners: { index } or { fail: { kind, x, y } }
+function windingCurve(C, N) {
+  const R = C.R, floor = Math.max(1e-10, 8 * Number.EPSILON * (C.mag + R) / R);
   let evals = 0;
   const at = t => {
     evals++;
-    const x = cx + R * Math.cos(t), y = cy + R * Math.sin(t), f = fx(x, y), g = gy(x, y);
+    const [x, y] = C.at(t), f = fx(x, y), g = gy(x, y);
     const m = Math.hypot(f, g);
     return { t, x, y, f, g, m, ux: f / m, uy: g / m };
   };
-  // Is the field really zero at q, or just very small? ẋ = x⁹, ẏ = −y is 10⁻¹⁸ at (0.01, 0) with its root a whole radius
-  // away. Newton's step estimates the distance to the root: tiny at a real zero, the size of the circle here.
-  const rootHere = q => {
-    const h = Math.min(jacStep(q.x, q.y), 1e-3 * R), [dx, dy] = newtonStep(q.f, q.g, jacAt(q.x, q.y, h)), len = Math.hypot(dx, dy);
-    return !(len > 1e-6 * R);
-  };
   // the field stopped behaving at q: a fixed point if it is small there compared with close by, off the curve too
-  const fail = q => {
-    if (isFinite(q.m)) {
-      const d = 1e-3;
-      const around = [[R, q.t - d], [R, q.t + d], [R * (1 - d), q.t], [R * (1 + d), q.t]].map(([r, t]) => {
-        const x = cx + r * Math.cos(t), y = cy + r * Math.sin(t);
-        return Math.hypot(fx(x, y), gy(x, y));
-      }).filter(isFinite);
-      if (around.length && q.m <= 1e-2 * Math.max(...around)) return rootHere(q) ? { fail: { kind: 'fixed', x: q.x, y: q.y } } : null;
-    }
-    return { fail: { kind: 'singular', x: q.x, y: q.y } };
-  };
+  const fail = q => { const k = zeroKind(C, q); return k ? { fail: { kind: k, x: q.x, y: q.y } } : null; };
   // The angle cannot see a zero or pole of even order: ẋ = x², ẏ = y² keeps its direction through the origin.
   // |field| can: golden-section search on each sharp dip (val = m) or peak (val = 1/m) between samples a, b, c.
   const spike = (a, b, c) => {
@@ -870,10 +883,15 @@ function windingOn(cx, cy, R, N) {
   };
   const first = at(0);
   if (!isFinite(first.m) || first.m === 0) return fail(first) ?? { fail: { kind: 'fast' } };
+  // a polygon's corners are samples of their own, so that a fixed point on one is landed on exactly
+  const ts = C.ts.slice();
+  for (let k = 1; k < N; k++) { const t = 2 * Math.PI * k / N; if (!C.ts.some(v => Math.abs(v - t) < floor)) ts.push(t); }
+  ts.sort((a, b) => a - b);
+  ts.push(2 * Math.PI);
   let turned = 0, prev = first, before = null, second = null;
-  for (let k = 1; k <= N; k++) {
+  for (const tk of ts) {
     // the last arc ends on the first sample itself, so the turns add up to a whole number
-    const stack = [k === N ? { ...first, t: 2 * Math.PI } : at(2 * Math.PI * k / N)];
+    const stack = [tk === 2 * Math.PI ? { ...first, t: 2 * Math.PI } : at(tk)];
     while (stack.length) {
       const q = stack[stack.length - 1];
       if (!isFinite(q.m) || q.m === 0) return fail(q) ?? { fail: { kind: 'fast' } };
@@ -903,16 +921,20 @@ function windingOn(cx, cy, R, N) {
   return { index: Math.round(turned / (2 * Math.PI)) + 0 };
 }
 
-// The index on the circle, or index: null and why not (kind 'fixed', 'singular', or 'fast' when the field turns too
+// The index on the curve, or index: null and why not (kind 'fixed', 'singular', or 'fast' when the field turns too
 // quickly to follow). A field that turns a whole number of times between samples looks constant, so two different
 // sample counts must agree.
-function circleIndex(cx, cy, R) {
-  if (!(R > 0)) return { index: null, fail: null };
-  const a = windingOn(cx, cy, R, 720);
+function indexOn(C) {
+  const a = windingCurve(C, 720);
   if (a.fail) return { index: null, fail: a.fail };
-  const b = windingOn(cx, cy, R, 1009);
+  const b = windingCurve(C, 1009);
   if (b.fail) return { index: null, fail: b.fail };
   return a.index === b.index ? { index: a.index, fail: null } : { index: null, fail: { kind: 'fast' } };
+}
+
+function circleIndex(cx, cy, R) {
+  if (!(R > 0)) return { index: null, fail: null };
+  return indexOn(circleCurve(cx, cy, R));
 }
 
 const fmtIndex = k => k > 0 ? `+${k}` : k < 0 ? `−${-k}` : '0';
@@ -928,6 +950,885 @@ function enclosedIndex(cx, cy, R, st = {}) {
   let sum = 0, unknown = 0;
   for (const p of fps) { const i = fpIndex(p); if (i === null) unknown++; else sum += i; }
   return { fps, sum, unknown };
+}
+
+// ---------- regions: the index on any closed curve, flow through the boundary, Poincaré–Bendixson ----------
+// (Strogatz 6.8, 7.3.) A region is an outer closed curve, a circle or a simple polygon, optionally minus one hole, a
+// circle or simple polygon strictly inside it. Shapes come in as
+//   { type: 'circle', cx, cy, r }   or   { type: 'polygon', pts: [[x, y], …] }
+// (a polygon in either orientation, at least 3 vertices, the first not repeated at the end; a vertex may be { x, y }).
+// makeRegion checks and normalises them. A place on a boundary curve is s, its arc length counterclockwise from the
+// curve's start (a circle's point at angle 0, a polygon's vertex 0), in world units, s ∈ [0, L). Vertices are numbered as
+// the user gave them, whatever the orientation; an edge is [i, j], from vertex i to vertex j counterclockwise.
+// Flow is judged against the region's outward normal n: on the hole's boundary n points into the hole, so "in" always
+// means into the region. All checks are numerical: what they found, at the resolution they report, nothing more.
+
+const EPS = Number.EPSILON, TAU = 2 * Math.PI;
+const FL_STEP = 0.3, FL_EVALS = 4e5;      // largest turn of the field against the boundary between flow samples; budget
+
+const vtx = p => Array.isArray(p) ? [+p[0], +p[1]] : p && typeof p === 'object' ? [+p.x, +p.y] : [NaN, NaN];
+const modL = (s, L) => { const r = s - L * Math.floor(s / L); return r >= L ? 0 : r; };
+function segPoint(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return { d: Math.hypot(px - ax - u * dx, py - ay - u * dy), u };
+}
+const orient = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+function segSeg(a, b, c, d) {
+  const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+  if (o1 * o2 < 0 && o3 * o4 < 0) return 0;
+  return Math.min(segPoint(...a, ...c, ...d).d, segPoint(...b, ...c, ...d).d, segPoint(...c, ...a, ...b).d, segPoint(...d, ...a, ...b).d);
+}
+function inPolygon(pts, x, y) {   // even–odd rule
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y) && x < xj + (y - yj) * (xi - xj) / (yi - yj)) inside = !inside;
+  }
+  return inside;
+}
+
+function circleShape(sh, which, sigma) {
+  const cx = +sh.cx, cy = +sh.cy, r = +sh.r;
+  if (![cx, cy, r].every(Number.isFinite)) return { reason: `The ${which} circle has a centre or radius that is not a number.`, where: { which } };
+  if (!(r > 1e-12 * (Math.abs(cx) + Math.abs(cy)))) return { reason: `The ${which} circle has no radius.`, where: { which } };
+  return { curve: Object.assign(circleCurve(cx, cy, r), {
+    which, type: 'circle', sigma, cx, cy, r, L: TAU * r, D: 2 * r, bbox: { x0: cx - r, x1: cx + r, y0: cy - r, y1: cy + r },
+  }) };
+}
+
+function polygonShape(sh, which, sigma) {
+  const raw = Array.isArray(sh.pts) ? sh.pts.map(vtx) : [];
+  if (raw.length < 3) return { reason: `The ${which} polygon needs at least 3 vertices.`, where: { which } };
+  const bad = raw.findIndex(p => !isFinite(p[0]) || !isFinite(p[1]));
+  if (bad >= 0) return { reason: `Vertex ${bad} of the ${which} polygon is not a number.`, where: { which, vertex: bad } };
+  const n = raw.length, xs = raw.map(p => p[0]), ys = raw.map(p => p[1]);
+  const bbox = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+  const D = Math.hypot(bbox.x1 - bbox.x0, bbox.y1 - bbox.y0), tol = 1e-9 * D;
+  if (!(D > 1e-12 * Math.max(...raw.map(p => Math.abs(p[0]) + Math.abs(p[1]))))) return { reason: `The ${which} polygon has all its vertices in one place.`, where: { which } };
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (Math.hypot(raw[i][0] - raw[j][0], raw[i][1] - raw[j][1]) <= tol)
+    return { reason: `Vertices ${i} and ${j} of the ${which} polygon are the same point.`, where: { which, vertex: j, x: raw[j][0], y: raw[j][1] } };
+  const E = i => [raw[i], raw[(i + 1) % n]];
+  for (let i = 0; i < n; i++) {
+    // an edge folding back over the one before it: the vertex before lies on this edge, or the next vertex on that one
+    const [a, b] = E(i), c = raw[(i + 2) % n];
+    if (segPoint(...a, ...b, ...c).d <= tol || segPoint(...c, ...a, ...b).d <= tol)
+      return { reason: `The ${which} polygon folds back on itself at vertex ${(i + 1) % n}.`, where: { which, vertex: (i + 1) % n, x: b[0], y: b[1] } };
+    for (let j = i + 2; j < n; j++) {
+      if ((j + 1) % n === i) continue;   // adjacent through vertex i
+      const [p, q] = E(j);
+      if (segSeg(a, b, p, q) <= tol) {
+        const t = segPoint(...p, ...a, ...b), x = a[0] + t.u * (b[0] - a[0]), y = a[1] + t.u * (b[1] - a[1]);
+        return { reason: `The ${which} polygon crosses itself: edge ${i}–${(i + 1) % n} meets edge ${j}–${(j + 1) % n}.`, where: { which, edges: [[i, (i + 1) % n], [j, (j + 1) % n]], x, y } };
+      }
+    }
+  }
+  let a2 = 0;
+  for (let i = 0; i < n; i++) { const p = raw[i], q = raw[(i + 1) % n]; a2 += p[0] * q[1] - p[1] * q[0]; }
+  if (!(Math.abs(a2) / 2 > 1e-12 * D * D)) return { reason: `The ${which} polygon has no area: its vertices lie on one line.`, where: { which } };
+  // counterclockwise from the user's vertex 0
+  const orig = a2 > 0 ? raw.map((_, i) => i) : raw.map((_, i) => (n - i) % n), pts = orig.map(i => raw[i]);
+  const sv = [0], len = [], nv = [];
+  for (let k = 0; k < n; k++) {
+    const [ax, ay] = pts[k], [bx, by] = pts[(k + 1) % n], l = Math.hypot(bx - ax, by - ay);
+    len.push(l); sv.push(sv[k] + l); nv.push([(by - ay) / l, -(bx - ax) / l]);
+  }
+  const L = sv[n], tk = sv.map(s => TAU * s / L);
+  tk[n] = TAU;
+  const edgeAt = t => { let lo = 0, hi = n - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (tk[m] <= t) lo = m; else hi = m - 1; } return lo; };
+  const wrap = t => { const r = t - TAU * Math.floor(t / TAU); return r >= TAU ? 0 : r; };
+  return { curve: {
+    which, type: 'polygon', sigma, pts, orig, reversed: a2 < 0, n, sv, len, nv, L, D, bbox, area: Math.abs(a2) / 2,
+    R: L / TAU, mag: Math.max(...pts.map(p => Math.abs(p[0]) + Math.abs(p[1]))), ts: tk.slice(1, n),
+    // at a corner t is exactly the corner's parameter, so the corner itself is returned, not a rounded copy
+    at: t => {
+      t = wrap(t);
+      const k = edgeAt(t), u = (t - tk[k]) / (tk[k + 1] - tk[k]), a = pts[k], b = pts[(k + 1) % n];
+      return u === 0 ? [a[0], a[1]] : [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])];
+    },
+    nrm: t => nv[edgeAt(wrap(t))],
+  } };
+}
+
+function shapeCurve(sh, which, sigma) {
+  if (!sh || typeof sh !== 'object') return { reason: `No ${which} curve was given.`, where: { which } };
+  if (sh.type === 'circle') return circleShape(sh, which, sigma);
+  if (sh.type === 'polygon') return polygonShape(sh, which, sigma);
+  return { reason: `The ${which} curve must be a circle or a polygon.`, where: { which } };
+}
+
+// why the hole H is not strictly inside the outer curve O, or null
+function holeOutside(O, H) {
+  const tol = 1e-9 * O.D, no = { reason: 'The hole must lie strictly inside the outer curve, without touching it.', where: { which: 'hole' } };
+  if (O.type === 'circle') {
+    if (H.type === 'circle') return Math.hypot(H.cx - O.cx, H.cy - O.cy) + H.r < O.r - tol ? null : no;
+    return H.pts.every(([x, y]) => Math.hypot(x - O.cx, y - O.cy) < O.r - tol) ? null : no;
+  }
+  const edges = O.pts.map((a, k) => [a, O.pts[(k + 1) % O.n]]);
+  if (H.type === 'circle')
+    return inPolygon(O.pts, H.cx, H.cy) && edges.every(([a, b]) => segPoint(H.cx, H.cy, ...a, ...b).d > H.r + tol) ? null : no;
+  if (!H.pts.every(([x, y]) => inPolygon(O.pts, x, y))) return no;
+  for (let k = 0; k < H.n; k++) { const a = H.pts[k], b = H.pts[(k + 1) % H.n]; if (edges.some(([p, q]) => segSeg(a, b, p, q) <= tol)) return no; }
+  return null;
+}
+
+// Checks and normalises a region. → { ok: true, region } or { ok: false, reason, where: { which, vertex?, edges?, x?, y? } },
+// reason a sentence for the page. region = { outer, hole (or null), bbox (of the outer curve), size (its diameter) };
+// each curve has which ('outer' | 'hole'), type, L (length), D (diameter), bbox, and for a circle cx, cy, r, for a
+// polygon pts (counterclockwise) with orig[k] the user's number of pts[k], sv[k] the arc length at pts[k] and reversed.
+// Rejected: fewer than 3 vertices, vertices that are not numbers, two vertices within 10⁻⁹ of the polygon's diameter of
+// each other, no area, an edge folding back, edges crossing or touching; a circle of no radius; a hole that is not
+// strictly inside the outer curve (closer than 10⁻⁹ of its diameter counts as touching).
+export function makeRegion(outer, hole = null) {
+  const o = shapeCurve(outer, 'outer', 1);
+  if (!o.curve) return { ok: false, reason: o.reason, where: o.where };
+  let h = null;
+  if (hole) {
+    const r = shapeCurve(hole, 'hole', -1);
+    if (!r.curve) return { ok: false, reason: r.reason, where: r.where };
+    const why = holeOutside(o.curve, r.curve);
+    if (why) return { ok: false, ...why };
+    h = r.curve;
+  }
+  return { ok: true, region: { outer: o.curve, hole: h, bbox: o.curve.bbox, size: o.curve.D } };
+}
+
+// The index of the field on one counterclockwise trip round a region's curve (region.outer or region.hole), exactly as
+// circleIndex: { index } or { index: null, fail: { kind: 'fixed' | 'singular' | 'fast', x, y } }.
+export function curveIndex(C) { return indexOn(C); }
+
+// the point at arc length s on curve C with the region's outward normal, the edge it lies on and the vertex it is, if any
+function pointAt(C, s) {
+  s = modL(s, C.L);
+  if (C.type === 'circle') {
+    const th = s / C.r, c = Math.cos(th), sn = Math.sin(th);
+    return { x: C.cx + C.r * c, y: C.cy + C.r * sn, nx: C.sigma * c, ny: C.sigma * sn, s };
+  }
+  let lo = 0, hi = C.n - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (C.sv[m] <= s) lo = m; else hi = m - 1; }
+  const k = lo, u = (s - C.sv[k]) / C.len[k], a = C.pts[k], b = C.pts[(k + 1) % C.n];
+  const out = { x: u === 0 ? a[0] : a[0] + u * (b[0] - a[0]), y: u === 0 ? a[1] : a[1] + u * (b[1] - a[1]),
+    nx: C.sigma * C.nv[k][0], ny: C.sigma * C.nv[k][1], s, edge: [C.orig[k], C.orig[(k + 1) % C.n]] };
+  if (u === 0) out.vertex = C.orig[k];
+  return out;
+}
+
+// The point at arc length s on the boundary curve `which` ('outer' | 'hole'):
+// { x, y, nx, ny, s, edge?: [i, j], vertex?: i }. n is the region's outward normal (into the hole on the hole); at a
+// vertex it is that of the edge starting there.
+export function boundaryPoint(region, which, s) { return pointAt(region[which], s); }
+
+// The flow through the boundary at s, for colouring the stroke: { x, y, nx, ny, f, g, fn, rel } with fn = (ẋ, ẏ)·n
+// (negative: into the region) and rel = fn / |(ẋ, ẏ)|, the sine of the angle at which the flow crosses. At a vertex also
+// fnPrev, relPrev for the edge that ends there.
+export function boundaryFlowAt(region, which, s) {
+  const C = region[which], p = pointAt(C, s), f = fx(p.x, p.y), g = gy(p.x, p.y), m = Math.hypot(f, g), fn = f * p.nx + g * p.ny;
+  const out = { ...p, f, g, fn, rel: fn / m };
+  if (p.vertex !== undefined) {
+    const k = C.orig.indexOf(p.vertex), [nx, ny] = C.nv[(k + C.n - 1) % C.n];
+    out.fnPrev = C.sigma * (f * nx + g * ny); out.relPrev = out.fnPrev / m;
+  }
+  return out;
+}
+
+// Points along the curve `which` from s0 to s1 (s1 ≥ s0; s1 beyond L wraps round), for drawing an arc: on a polygon its
+// ends and the vertices between, on a circle a point every `step` world units (default L/360).
+export function boundaryPath(region, which, s0, s1, step) {
+  const C = region[which], out = [];
+  const add = s => { const p = pointAt(C, s); out.push([p.x, p.y]); };
+  if (!(s1 >= s0)) return out;
+  add(s0);
+  if (C.type === 'circle') {
+    const n = Math.max(1, Math.ceil((s1 - s0) / (step > 0 ? step : C.L / 360)));
+    for (let k = 1; k < n; k++) add(s0 + (s1 - s0) * k / n);
+  } else {
+    for (let w = Math.floor(s0 / C.L) * C.L; w < s1; w += C.L)
+      for (let k = 0; k < C.n; k++) { const s = w + C.sv[k]; if (s > s0 && s < s1) add(s); }
+  }
+  add(s1);
+  return out;
+}
+
+// nearest point of curve C to (x, y): { d, inside (of C itself), s, x, y, edge?, vertex? }
+function nearestOn(C, x, y) {
+  if (C.type === 'circle') {
+    const dx = x - C.cx, dy = y - C.cy, r = Math.hypot(dx, dy);
+    let th = r > 0 ? Math.atan2(dy, dx) : 0;
+    if (th < 0) th += TAU;
+    return { d: Math.abs(r - C.r), inside: r < C.r, s: modL(C.r * th, C.L), x: C.cx + C.r * Math.cos(th), y: C.cy + C.r * Math.sin(th) };
+  }
+  let best = null;
+  for (let k = 0; k < C.n; k++) {
+    const a = C.pts[k], b = C.pts[(k + 1) % C.n], q = segPoint(x, y, ...a, ...b);
+    if (!best || q.d < best.d) best = { d: q.d, k, u: q.u };
+  }
+  const { k, u } = best, p = pointAt(C, u === 1 ? C.sv[k + 1] : C.sv[k] + u * C.len[k]);
+  return { d: best.d, inside: inPolygon(C.pts, x, y), s: p.s, x: p.x, y: p.y, edge: p.edge, ...(p.vertex !== undefined ? { vertex: p.vertex } : {}) };
+}
+
+// Where (x, y) is: { where: 'region' | 'hole' | 'outside' | 'boundary', which?: 'outer' | 'hole', d } with d its
+// distance to the nearest boundary curve. Within tol world units of a curve, or 10⁻⁹ of that curve's diameter if more,
+// it is 'boundary': no verdict on which side.
+export function pointInRegion(region, x, y, tol = 0) {
+  const o = nearestOn(region.outer, x, y), h = region.hole ? nearestOn(region.hole, x, y) : null;
+  const d = h ? Math.min(o.d, h.d) : o.d;
+  if (o.d <= Math.max(tol, 1e-9 * region.outer.D)) return { where: 'boundary', which: 'outer', d: o.d };
+  if (h && h.d <= Math.max(tol, 1e-9 * region.hole.D)) return { where: 'boundary', which: 'hole', d: h.d };
+  if (!o.inside) return { where: 'outside', d };
+  if (h && h.inside) return { where: 'hole', d };
+  return { where: 'region', d };
+}
+
+// The nearest point of the region's boundary: { which, s, x, y, d, edge?, vertex? }.
+export function nearestOnBoundary(region, x, y) {
+  const o = { which: 'outer', ...nearestOn(region.outer, x, y) };
+  const h = region.hole ? { which: 'hole', ...nearestOn(region.hole, x, y) } : null;
+  const b = h && h.d < o.d ? h : o;
+  delete b.inside;
+  return b;
+}
+
+// What a press at (x, y) hits, within tol world units, in this order: { kind: 'vertex', which, vertex, x, y, d },
+// { kind: 'center', which, x, y, d } (a circle's centre), { kind: 'edge', which, edge: [i, j], s, x, y, d } on a polygon or
+// { kind: 'rim', which, s, x, y, d } on a circle; else { kind: 'inside' } in the region, { kind: 'hole' }, or null.
+export function hitRegion(region, x, y, tol) {
+  const curves = [region.outer, region.hole].filter(Boolean);
+  let best = null;
+  for (const C of curves) if (C.type === 'polygon') C.pts.forEach((p, k) => {
+    const d = Math.hypot(p[0] - x, p[1] - y);
+    if (d <= tol && (!best || d < best.d)) best = { kind: 'vertex', which: C.which, vertex: C.orig[k], x: p[0], y: p[1], d };
+  });
+  if (best) return best;
+  for (const C of curves) if (C.type === 'circle') {
+    const d = Math.hypot(C.cx - x, C.cy - y);
+    if (d <= tol && (!best || d < best.d)) best = { kind: 'center', which: C.which, x: C.cx, y: C.cy, d };
+  }
+  if (best) return best;
+  for (const C of curves) {
+    const q = nearestOn(C, x, y);
+    if (q.d <= tol && (!best || q.d < best.d))
+      best = C.type === 'circle' ? { kind: 'rim', which: C.which, s: q.s, x: q.x, y: q.y, d: q.d } : { kind: 'edge', which: C.which, edge: q.edge, s: q.s, x: q.x, y: q.y, d: q.d };
+  }
+  if (best) return best;
+  const w = pointInRegion(region, x, y).where;
+  return w === 'region' ? { kind: 'inside' } : w === 'hole' ? { kind: 'hole' } : null;
+}
+
+// nearest point of h = 0 to (x, y) within tol, by Newton projection and sliding along the curve; null if none
+function nearestZeroOf(h, x, y, tol) {
+  let best = null;
+  const starts = [[x, y]];
+  for (let k = 0; k < 8; k++) starts.push([x + 0.5 * tol * Math.cos(k * TAU / 8), y + 0.5 * tol * Math.sin(k * TAU / 8)]);
+  for (const [sx, sy] of starts) {
+    let px = sx, py = sy, ok = true, gn = 0;
+    const step = () => {
+      const e = Math.max(1e-6 * tol, 1e-9 * (Math.abs(px) + Math.abs(py))), v = h(px, py);
+      const gx = (h(px + e, py) - h(px - e, py)) / (2 * e), gyv = (h(px, py + e) - h(px, py - e)) / (2 * e), g2 = gx * gx + gyv * gyv;
+      if (!isFinite(v) || !(g2 > 0) || !isFinite(g2)) { ok = false; return null; }
+      gn = Math.sqrt(g2);
+      px -= v * gx / g2; py -= v * gyv / g2;
+      return [gx / gn, gyv / gn];
+    };
+    for (let it = 0; it < 40 && ok; it++) {
+      const n = step();
+      if (!n || Math.hypot(px - x, py - y) > 4 * tol) { ok = false; break; }
+      const w = (x - px) * -n[1] + (y - py) * n[0];   // slide along the curve towards (x, y)
+      px += w * -n[1]; py += w * n[0];
+    }
+    if (ok) step();
+    if (!ok) continue;
+    const d = Math.hypot(px - x, py - y), v = h(px, py);
+    if (d <= tol && Math.abs(v) <= 1e-9 * gn * tol && (!best || d < best.d)) best = { x: px, y: py, d };
+  }
+  return best;
+}
+
+// Snapping candidates for a vertex at (x, y), within tol world units, best first: fixed points from `fps`
+// ({ kind: 'fixed', x, y, d, fp }), the origin ('origin'), then the nearest points of the nullclines ẋ = 0
+// ('nullcline-x') and ẏ = 0 ('nullcline-y') and of the axes y = 0 ('axis-x') and x = 0 ('axis-y'), each { kind, x, y, d };
+// points before curves, nearer first within each.
+export function snapCandidates(x, y, { tol, fps = [], nullclines = true, axes = true } = {}) {
+  const out = [];
+  for (const p of fps) { const d = Math.hypot(p.x - x, p.y - y); if (d <= tol) out.push({ kind: 'fixed', x: p.x, y: p.y, d, fp: p, rank: 0 }); }
+  if (axes) {
+    const d0 = Math.hypot(x, y);
+    if (d0 <= tol) out.push({ kind: 'origin', x: 0, y: 0, d: d0, rank: 1 });
+    if (Math.abs(y) <= tol) out.push({ kind: 'axis-x', x, y: 0, d: Math.abs(y), rank: 2 });
+    if (Math.abs(x) <= tol) out.push({ kind: 'axis-y', x: 0, y, d: Math.abs(x), rank: 2 });
+  }
+  if (nullclines) for (const [kind, h] of [['nullcline-x', fx], ['nullcline-y', gy]]) {
+    const q = nearestZeroOf(h, x, y, tol);
+    if (q) out.push({ kind, ...q, rank: 2 });
+  }
+  out.sort((a, b) => a.rank - b.rank || a.d - b.d);
+  return out.map(({ rank, ...c }) => c);
+}
+
+// A hole round the fixed point p (with p.J, or J measured there) that the linearized flow crosses one way only: a
+// polygon whose longest reach from p is about r. Built where the linear part is simplest, z = P w: for a spiral
+// J = P [[α, ω], [−ω, α]] P⁻¹, for a node J = P diag(λ₁, λ₂) P⁻¹; there the flow crosses every circle at an angle of at
+// least β (sin β = |α|/|λ| for a spiral, 2√(λ₁λ₂)/(λ₁ + λ₂) for a node), so a regular polygon of k ≥ 2π/β sides does too,
+// and which side of a line a vector crosses to does not change under z = P w. A circle often will not do: round the
+// glycolysis repeller (Strogatz 7.3.2) the flow enters a small circle on two arcs, because J₂₂ < 0.
+// → { type: 'polygon', pts } or null (saddle, centre, degenerate, or a node with equal eigenvalues). Only a candidate:
+// the nonlinear terms are not in it, and analyzeRegion still checks the flow on it.
+export function holeAround(p, r, k = 48) {
+  const J = p.J && p.J.every(isFinite) ? p.J : jac(p.x, p.y), [a, b, c, d] = J, tau = a + d, det = a * d - b * c, disc = tau * tau - 4 * det;
+  const sc = Math.abs(a) + Math.abs(b) + Math.abs(c) + Math.abs(d);
+  if (!(det > 1e-12 * sc * sc) || !(Math.abs(tau) > 1e-9 * sc)) return null;
+  let P, sinb;
+  if (disc < 0) {
+    // J(u + iv) = (α + iω)(u + iv)  ⇒  J [u v] = [u v] [[α, ω], [−ω, α]]
+    const al = tau / 2, om = Math.sqrt(-disc) / 2;
+    const [u, v] = Math.abs(b) >= Math.abs(c) ? [[b, al - a], [0, om]] : [[al - d, c], [om, 0]];
+    P = [u[0], v[0], u[1], v[1]];
+    sinb = Math.abs(al) / Math.hypot(al, om);
+  } else {
+    const s = Math.sqrt(disc), l1 = (tau - s) / 2, l2 = (tau + s) / 2;
+    if (!(s > 1e-9 * sc)) return null;
+    const vec = l => { const v = Math.abs(b) >= Math.abs(c) ? [b, l - a] : [l - d, c], n = Math.hypot(...v); return [v[0] / n, v[1] / n]; };
+    const v1 = vec(l1), v2 = vec(l2);
+    P = [v1[0], v2[0], v1[1], v2[1]];
+    sinb = 2 * Math.sqrt(l1 * l2) / Math.abs(l1 + l2);
+  }
+  if (!(sinb > 0) || !P.every(isFinite) || !(Math.abs(P[0] * P[3] - P[1] * P[2]) > 0)) return null;
+  const n = Math.min(2000, Math.max(k, Math.ceil(2 * TAU / Math.asin(Math.min(1, sinb)) / 2) * 2));
+  // the largest singular value of P: how far the unit circle reaches
+  const [p0, p1, p2, p3] = P, A = p0 * p0 + p2 * p2, B = p0 * p1 + p2 * p3, D = p1 * p1 + p3 * p3;
+  const smax = Math.sqrt((A + D) / 2 + Math.sqrt(((A - D) / 2) ** 2 + B * B)), w = r / smax, pts = [];
+  for (let q = 0; q < n; q++) {
+    const cs = w * Math.cos(q * TAU / n), sn = w * Math.sin(q * TAU / n);
+    pts.push([p.x + p0 * cs + p1 * sn, p.y + p2 * cs + p3 * sn]);
+  }
+  return { type: 'polygon', pts };
+}
+
+// ----- flow through a boundary curve -----
+
+// the pieces of a curve on which the region's outward normal is continuous: the whole circle, or each edge as a closed
+// segment, both its vertices included, each with this edge's normal. u ∈ [0, 1] along a piece.
+function piecesOf(C) {
+  const sg = C.sigma;
+  if (C.type === 'circle') {
+    const { cx, cy, r, L } = C;
+    return [{ k: 0, len: L, circle: true,
+      pt: u => [cx + r * Math.cos(TAU * u), cy + r * Math.sin(TAU * u)],
+      nrm: u => [sg * Math.cos(TAU * u), sg * Math.sin(TAU * u)],
+      s: u => modL(L * (u - Math.floor(u)), L) }];
+  }
+  return C.pts.map((a, k) => {
+    const b = C.pts[(k + 1) % C.n], nx = sg * C.nv[k][0], ny = sg * C.nv[k][1], len = C.len[k], s0 = C.sv[k], s1 = C.sv[k + 1];
+    return { k, len, circle: false,
+      pt: u => u === 0 ? [a[0], a[1]] : u === 1 ? [b[0], b[1]] : [a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1])],
+      nrm: () => [nx, ny],
+      s: u => u === 1 ? s1 : s0 + u * len };
+  });
+}
+
+const live = c => c === 'in' || c === 'out';
+
+// One scan of curve C at `base` starting samples. Each sample has φ = (ẋ, ẏ)·n with n the region's outward normal and
+// an error estimate: φ at the same point moved by a few roundings along n (which also shows rounding noise in the
+// field's own formula) plus rounding of the product. Its category: 'in' (φ < −8·error), 'out', 'zero' (within error),
+// 'F' (a fixed point: tiny |field| that Newton confirms), 'S' (undefined, or a jump). Arcs between samples are halved
+// while the field turns by FL_STEP or more against the boundary; sharp dips of |φ| (touches) and of |field| (fixed points
+// of even order) are searched by golden section; sign changes are located by bisection.
+function scanCurve(C, base) {
+  const pieces = piecesOf(C), R = C.R, L = C.L;
+  const floorW = Math.max(1e-10 * R, 8 * EPS * (C.mag + R));
+  let evals = 0, M = 0;
+  const phiAt = (pc, u) => { evals++; const [x, y] = pc.pt(u), [nx, ny] = pc.nrm(u); return fx(x, y) * nx + gy(x, y) * ny; };
+  const mAt = (pc, u) => { evals++; const [x, y] = pc.pt(u); return Math.hypot(fx(x, y), gy(x, y)); };
+  const wrapU = (pc, u) => pc.circle ? u - Math.floor(u) : u;
+  const mark = q => {
+    const k = zeroKind(C, { t: TAU * q.s / L, x: q.x, y: q.y, f: q.f, g: q.g, m: q.m });
+    if (k === 'fixed') q.cat = 'F'; else if (k === 'singular') q.cat = 'S';
+  };
+  const mk = (pc, u) => {
+    evals += 3;
+    const [x, y] = pc.pt(u), [nx, ny] = pc.nrm(u), f = fx(x, y), g = gy(x, y), m = Math.hypot(f, g);
+    const phi = f * nx + g * ny, tau = g * nx - f * ny, d = 8 * EPS * (Math.abs(x) + Math.abs(y) + R);
+    let noise = 0;
+    for (const sg of [1, -1]) {
+      const X = x + sg * d * nx, Y = y + sg * d * ny, v = fx(X, Y) * nx + gy(X, Y) * ny;
+      if (isFinite(v)) noise = Math.max(noise, Math.abs(v - phi));
+    }
+    const err = noise + 8 * EPS * (Math.abs(f) + Math.abs(g));
+    const cat = !isFinite(phi) || !isFinite(m) ? 'S' : Math.abs(phi) <= SURE * err ? 'zero' : phi < 0 ? 'in' : 'out';
+    const q = { pc, u, s: pc.s(u), x, y, f, g, m, phi, tau, err, cat };
+    if (M > 0 && isFinite(m) && m <= 1e-9 * M) mark(q);
+    return q;
+  };
+  // 1. adaptive samples on each piece
+  const lists = pieces.map(pc => {
+    const n0 = pc.circle ? base : Math.max(16, Math.ceil(base * pc.len / L)), fu = floorW / pc.len, arr = [];
+    let prev = mk(pc, 0);
+    arr.push(prev);
+    for (let i = 1; i <= n0; i++) {
+      const stack = [mk(pc, i / n0)];
+      while (stack.length) {
+        const q = stack[stack.length - 1];
+        let turn = 0;
+        if (isFinite(prev.m) && isFinite(q.m) && prev.m > 0 && q.m > 0) turn = Math.atan2(prev.phi * q.tau - prev.tau * q.phi, prev.phi * q.phi + prev.tau * q.tau);
+        else if (isFinite(prev.m) !== isFinite(q.m)) turn = Infinity;
+        const big = !(Math.abs(turn) < FL_STEP);
+        if (big && (live(prev.cat) || live(q.cat) || turn === Infinity) && q.u - prev.u > fu && evals < FL_EVALS) { stack.push(mk(pc, (prev.u + q.u) / 2)); continue; }
+        // at the finest arc a large turn is a fixed point or a pole or jump on the curve, or the field swinging round a
+        // small but nonzero value (then nothing is wrong)
+        if (big && isFinite(turn) && q.u - prev.u <= fu) mark(q.m < prev.m ? q : prev);
+        arr.push(q); prev = q; stack.pop();
+      }
+    }
+    return arr;
+  });
+  const all = () => lists.flat();
+  // what "small" means for this field on this curve: the median, as for fixed points
+  const ms = all().map(q => q.m).filter(isFinite).sort((a, b) => a - b);
+  M = ms.length ? ms[ms.length >> 1] : 0;
+  for (const q of all()) if (live(q.cat) || q.cat === 'zero') if (isFinite(q.m) && (q.m === 0 || q.m <= 1e-9 * M)) mark(q);
+  const extra = pieces.map(() => []);
+  const merge = () => pieces.forEach((pc, k) => { if (extra[k].length) { lists[k] = lists[k].concat(extra[k]).sort((a, b) => a.u - b.u); extra[k] = []; } });
+  // a circle's samples with the one before the seam put in front, so that a dip at the seam is seen
+  const ext = (pc, arr) => pc.circle && arr.length > 2 ? [{ ...arr[arr.length - 2], u: arr[arr.length - 2].u - 1 }, ...arr] : arr;
+  const G = (Math.sqrt(5) - 1) / 2;
+  const golden = (lo, hi, v) => {
+    let p = hi - G * (hi - lo), r = lo + G * (hi - lo), vp = v(p), vr = v(r);
+    for (let it = 0; it < 60; it++) {
+      if (!isFinite(vp)) return p;
+      if (!isFinite(vr)) return r;
+      if (vp < vr) { hi = r; r = p; vr = vp; p = hi - G * (hi - lo); vp = v(p); }
+      else { lo = p; p = r; vp = vr; r = lo + G * (hi - lo); vr = v(r); }
+    }
+    return vp < vr ? p : r;
+  };
+  // 2. |field| dipping to zero (a fixed point of even order, which the angle does not see) or peaking (a pole)
+  pieces.forEach((pc, k) => {
+    const a3 = ext(pc, lists[k]);
+    for (let i = 1; i + 1 < a3.length; i++) {
+      const a = a3[i - 1], b = a3[i], c = a3[i + 1];
+      if (![a.m, b.m, c.m].every(isFinite) || b.cat === 'F' || b.cat === 'S') continue;
+      for (const inv of [false, true]) {
+        const val = m => inv ? 1 / m : m, va = val(a.m), vb = val(b.m), vc = val(c.m), near = Math.min(va, vc);
+        if (!(vb <= near && vb * 1.1 < Math.max(va, vc))) continue;
+        const q = mk(pc, wrapU(pc, golden(a.u, c.u, u => val(mAt(pc, u)))));
+        if (q.cat === 'S') { extra[k].push(q); continue; }
+        if (!(val(q.m) <= 1e-12 * near)) continue;
+        mark(q);
+        if (q.cat === 'F' || q.cat === 'S') extra[k].push(q);
+      }
+    }
+  });
+  merge();
+  // 3. φ dipping towards the other sign between samples: a touch, or two crossings close together
+  pieces.forEach((pc, k) => {
+    const a3 = ext(pc, lists[k]);
+    for (let i = 1; i + 1 < a3.length; i++) {
+      const a = a3[i - 1], b = a3[i], c = a3[i + 1];
+      if (!(live(b.cat) && a.cat === b.cat && c.cat === b.cat)) continue;
+      const sg = b.cat === 'in' ? -1 : 1, va = sg * a.phi, vb = sg * b.phi, vc = sg * c.phi;
+      if (!(vb <= Math.min(va, vc) && vb * 1.1 < Math.max(va, vc))) continue;
+      const q = mk(pc, wrapU(pc, golden(a.u, c.u, u => sg * phiAt(pc, u))));
+      if (q.cat !== b.cat) extra[k].push(q);
+    }
+  });
+  merge();
+  // 4. φ within error at neighbouring samples: look between them, so that only a real stretch stays one
+  pieces.forEach((pc, k) => {
+    const arr = lists[k];
+    for (let i = 0; i + 1 < arr.length; i++) {
+      const a = arr[i], b = arr[i + 1];
+      if (a.cat === 'zero' && b.cat === 'zero' && b.u > a.u) for (let j = 1; j < 5; j++) extra[k].push(mk(pc, a.u + (b.u - a.u) * j / 5));
+    }
+  });
+  merge();
+  // 5. an isolated zero: walk towards it from each signed neighbour, halving the distance, while the sign is earned.
+  // The sign on the other side of the zero is not assumed: a probe that finds it is kept, and becomes a crossing.
+  pieces.forEach((pc, k) => {
+    const arr = lists[k], n = arr.length;
+    for (let i = 0; i < n; i++) {
+      const z = arr[i];
+      if (z.cat !== 'zero' || (pc.circle && i === n - 1)) continue;
+      z.reach = 0;
+      for (const dir of [-1, 1]) {
+        let j = i + dir, shift = 0;
+        if (pc.circle && j < 0) { j = n - 2; shift = -1; }
+        if (j < 0 || j >= n) continue;
+        const nb = arr[j], du = nb.u + shift - z.u;
+        if (!live(nb.cat) || du === 0) continue;
+        let reach = Math.abs(du) * pc.len;
+        for (let e = 1; e <= 60 && Math.abs(du) * 2 ** -e * pc.len >= floorW; e++) {
+          const q = mk(pc, wrapU(pc, z.u + du * 2 ** -e));
+          if (q.cat === nb.cat) { reach = Math.abs(du) * 2 ** -e * pc.len; continue; }
+          if (q.cat !== 'zero') extra[k].push(q);
+          break;
+        }
+        z.reach = Math.max(z.reach, reach);
+      }
+    }
+  });
+  merge();
+
+  // 6. runs of one category round the curve, starting where one begins
+  const seq = [];
+  pieces.forEach((pc, k) => { for (const q of lists[k]) if (!(pc.circle && q.u === 1)) seq.push(q); });
+  const N = seq.length;
+  let i0 = -1;
+  for (let i = 0; i < N && i0 < 0; i++) if (live(seq[i].cat) && seq[(i + N - 1) % N].cat !== seq[i].cat) i0 = i;
+  for (let i = 0; i < N && i0 < 0; i++) if (seq[(i + N - 1) % N].cat !== seq[i].cat) i0 = i;
+  if (i0 < 0) i0 = 0;
+  const rot = seq.slice(i0).concat(seq.slice(0, i0)).map((q, j) => ({ q, S: q.s + (j >= N - i0 ? L : 0) }));
+  const runs = [];
+  for (let j = 0; j < N; j++) {
+    const c = rot[j].q.cat;
+    if (runs.length && runs[runs.length - 1].cat === c) runs[runs.length - 1].b = j; else runs.push({ cat: c, a: j, b: j });
+  }
+  for (const r of runs) r.point = rot[r.b].S - rot[r.a].S <= floorW;
+  const nr = runs.length, events = [], arcs = [];
+  // a place within rounding of a vertex is the vertex
+  const snap = S => { const s = modL(S, L); if (C.type === 'polygon') for (const v of C.sv) if (Math.abs(s - v) <= 8 * EPS * L) return v === L ? 0 : v; return s; };
+  const at = (S, extraProps = {}) => { const p = pointAt(C, snap(S)); return { which: C.which, s: p.s, x: p.x, y: p.y, ...(p.vertex !== undefined ? { vertex: p.vertex } : { edge: p.edge }), ...extraProps }; };
+  const vertexOf = q => C.type === 'polygon' && (q.u === 0 || q.u === 1) ? C.orig[(q.pc.k + q.u) % C.n] : undefined;
+  const edgeOf = q => C.type === 'polygon' ? [C.orig[q.pc.k], C.orig[(q.pc.k + 1) % C.n]] : undefined;
+  // bisection between samples p and q of one piece on a predicate that holds at p: the place it stops holding
+  const bisect = (p, q, holds) => {
+    const pc = p.q.pc;
+    let ua = p.q.u, ub = q.q.u;
+    if (pc.circle && ub <= ua) ub += 1;
+    for (let it = 0; it < 64; it++) {
+      const um = (ua + ub) / 2;
+      if (um === ua || um === ub) break;
+      if (holds(wrapU(pc, um))) ua = um; else ub = um;
+    }
+    const u = (ua + ub) / 2;
+    return { S: p.S + (u - p.q.u) * pc.len, u: wrapU(pc, u), pc };
+  };
+  const runPos = r => { let best = rot[r.a]; for (let j = r.a; j <= r.b; j++) if (Math.abs(rot[j].q.phi) < Math.abs(best.q.phi)) best = rot[j]; return best.S; };
+  const B = [];
+  for (let j = 1; j <= nr && nr > 1; j++) {
+    const X = runs[j - 1], Y = runs[j % nr], p = rot[X.b], q0 = rot[Y.a], q = { q: q0.q, S: q0.S + (j === nr ? L : 0) };
+    const sameSpot = q.S - p.S <= floorW;
+    if (live(X.cat) && live(Y.cat)) {
+      if (sameSpot) { B[j] = p.S; events.push(at(p.S, { kind: 'cross', from: X.cat, to: Y.cat })); continue; }
+      const sg = Math.sign(p.q.phi), hit = bisect(p, q, u => Math.sign(phiAt(p.q.pc, u)) === sg);
+      const r = mk(hit.pc, hit.u);
+      B[j] = hit.S;
+      events.push(at(hit.S, r.cat === 'F' ? { kind: 'fixed', from: X.cat, to: Y.cat } : { kind: 'cross', from: X.cat, to: Y.cat }));
+    } else if (Y.point && !live(Y.cat)) B[j] = runPos(Y) + (j === nr ? L : 0);
+    else if (X.point && !live(X.cat)) B[j] = runPos(X);
+    else if (live(X.cat) && Y.cat === 'zero' && !sameSpot) B[j] = bisect(p, q, u => mk(p.q.pc, u).cat !== 'zero').S;
+    else if (X.cat === 'zero' && live(Y.cat) && !sameSpot) B[j] = bisect(p, q, u => mk(p.q.pc, u).cat === 'zero').S;
+    else B[j] = (p.S + q.S) / 2;
+  }
+  if (nr === 1) B[1] = L;
+  B[0] = B[nr] - L;
+  const stretchKind = { zero: 'along', F: 'fixed', S: 'singular' }, arcFlow = { zero: 'along', F: 'fixed', S: 'unknown' };
+  for (let j = 0; j < nr; j++) {
+    const r = runs[j], s0 = B[j], s1 = B[j + 1];
+    if (live(r.cat)) { if (nr === 1) arcs.push({ which: C.which, s0: 0, s1: L, flow: r.cat }); else arcs.push({ which: C.which, s0: snap(s0), s1: snap(s0) + (s1 - s0), flow: r.cat }); continue; }
+    if (!r.point || nr === 1) {
+      const zeroField = r.cat === 'zero' && rot.slice(r.a, r.b + 1).every(o => o.q.m <= 1e-9 * M);
+      const lo = nr === 1 ? 0 : snap(s0), hi = nr === 1 ? L : lo + (s1 - s0), kind = zeroField ? 'F' : r.cat;
+      arcs.push({ which: C.which, s0: lo, s1: hi, flow: arcFlow[kind] });
+      const a = pointAt(C, lo), b = pointAt(C, hi);
+      events.push({ which: C.which, kind: stretchKind[kind], s0: lo, s1: hi, x0: a.x, y0: a.y, x1: b.x, y1: b.y });
+      continue;
+    }
+    // the flow on each side: the nearest signed run, past samples within error of 0 right next to a fixed point
+    const side = dir => { for (let k = 1; k < nr; k++) { const o = runs[(j + dir * k + nr * k) % nr]; if (live(o.cat) || !o.point || r.cat === 'zero') return o.cat; } return r.cat; };
+    const X = side(-1), Y = side(1), S = s0, samples = rot.slice(r.a, r.b + 1).map(o => o.q);
+    const vx = samples.map(vertexOf).find(v => v !== undefined), props = vx !== undefined ? { vertex: vx } : {};
+    if (r.cat === 'F') events.push(at(S, { kind: 'fixed', from: X, to: Y, ...props }));
+    else if (r.cat === 'S') events.push(at(S, { kind: 'singular', from: X, to: Y, ...props }));
+    else if (live(X) && live(Y)) {
+      const reach = Math.max(0, ...samples.map(q => q.reach ?? 0));
+      if (X === Y) events.push(at(S, { kind: 'touch', side: X, checkedTo: reach, ...props, ...(vx !== undefined ? { along: edgeOf(samples.find(q => vertexOf(q) !== undefined)) } : {}) }));
+      else events.push(at(S, { kind: 'cross', from: X, to: Y, ...props }));
+    }
+  }
+  events.sort((a, b) => (a.s ?? a.s0) - (b.s ?? b.s0));
+  arcs.sort((a, b) => a.s0 - b.s0);
+  const margin = { in: null, out: null };
+  for (const q of seq) if (live(q.cat)) {
+    const v = Math.abs(q.phi) / q.m, cur = margin[q.cat];
+    if (!cur || v < cur.value) margin[q.cat] = { value: v, which: C.which, s: q.s, x: q.x, y: q.y };
+  }
+  return { which: C.which, ok: evals < FL_EVALS, arcs, events, samples: N, margin };
+}
+
+// The flow through one boundary curve ('outer' or 'hole'), scanned at two resolutions that must find the same events.
+// → { which, ok, why?, arcs, events, samples, margin }:
+//   arcs: [{ which, s0, s1, flow }] covering the curve in order, s1 ≥ s0 (beyond L: through the start); flow 'in' (into
+//     the region, earned sign at every sample), 'out', 'along' (φ ≡ 0 within error: the boundary runs along a
+//     trajectory), 'fixed' (a stretch of fixed points) or 'unknown' (field undefined).
+//   events: point events { which, kind, s, x, y, vertex? | edge? } with kind 'cross' (from, to: the flow changes side;
+//     located by bisection, or exactly at a vertex where the two edges disagree), 'touch' (side: the flow is tangent here
+//     and on the same side on both sides; checkedTo: the world distance from the point down to which the sign was
+//     still checked; at a vertex `along` is the edge [i, j] the field points along), 'fixed' (from, to), 'singular';
+//     and stretch events { which, kind: 'along' | 'fixed' | 'singular', s0, s1, x0, y0, x1, y1 }.
+//   margin: { in, out }: the smallest |φ|/|field| among the samples on each side, with where.
+//   ok false (why) when the two resolutions disagree or the field needs too many samples: then nothing above is a claim.
+export function boundaryFlow(region, which) {
+  const C = region[which], a = scanCurve(C, 720), b = scanCurve(C, 1009);
+  if (!a.ok || !b.ok) return { ...b, ok: false, why: 'the field turns too fast along this curve to follow' };
+  const sig = e => [e.kind, e.side, e.from, e.to, e.vertex].join('|'), tol = 1e-6 * C.L;
+  const dist = (p, q) => { const d = Math.abs(p - q) % C.L; return Math.min(d, C.L - d); };
+  const used = new Set();
+  const same = a.events.length === b.events.length && a.events.every(e => {
+    const k = b.events.findIndex((o, i) => !used.has(i) && sig(o) === sig(e) && (e.s !== undefined ? dist(e.s, o.s) <= tol : dist(e.s0, o.s0) <= tol && dist(e.s1, o.s1) <= tol));
+    if (k < 0) return false;
+    used.add(k);
+    return true;
+  });
+  return same ? { ...b, ok: true } : { ...b, ok: false, why: 'two sampling resolutions found different crossings' };
+}
+
+// ----- fixed points and singularities inside -----
+
+const sumIdx = fps => {
+  let sum = 0, unknown = 0;
+  for (const p of fps) { const i = fpIndex(p); if (i === null) unknown++; else sum += i; }
+  return { fps, sum, unknown };
+};
+
+// The fixed points the app's finder sees in and round the region (Newton seeded from a 65 × 65 grid over the outer
+// curve's bounding box and from the nullcline crossings, as for the circle), with `fps` added (e.g. the page's own list).
+// → { region, hole, outer: { fps, sum, unknown }, boundary: [{ p, which }], all: [{ p, where, which? }] }: region is
+// strictly between the curves,
+// hole strictly inside the hole, outer everything inside the outer curve, boundary within 10⁻⁹ of a curve's
+// diameter of it. sum adds fpIndex; unknown counts points it cannot say anything about.
+export function regionFixedPoints(region, { st = {}, fps = [] } = {}) {
+  const all = equilibria(region.bbox, 65, 65, st).fps.slice();
+  for (const p of fps) if (!all.some(q => Math.hypot(q.x - p.x, q.y - p.y) <= 1e-7 * region.size)) all.push(p);
+  const placed = all.map(p => ({ p, ...pointInRegion(region, p.x, p.y) }));
+  const where = w => placed.filter(o => o.where === w).map(o => o.p);
+  return {
+    region: sumIdx(where('region')), hole: sumIdx(where('hole')), outer: sumIdx([...where('region'), ...where('hole')]),
+    boundary: placed.filter(o => o.where === 'boundary').map(o => ({ p: o.p, which: o.which })),
+    all: placed.map(o => ({ p: o.p, where: o.where, ...(o.which ? { which: o.which } : {}) })),
+  };
+}
+
+// Poles, jumps and undefined points of the field inside the region, looked for on a grid of (n + 2)² nodes over its
+// bounding box (placed off any symmetric position): a value that is not a number; the direction flipping between
+// neighbours by a step that does not shrink when halved 50 times, with |field| not small there (that would be a fixed
+// point); |field| peaking without bound between nodes (golden section along the grid line: a pole of even order keeps
+// its direction); and, for every cell whose centre is in the region, the field's turns round the cell against the sum
+// of the indices of the fixed points `fps` in it (a pole has an index too; so has a fixed point the finder missed),
+// measured exactly as curveIndex when the corners alone are not conclusive.
+// → [{ kind: 'undefined' | 'pole' | 'jump' | 'index', x, y, index?, sum? }], at most 8.
+export function regionBreaks(region, n = 64, fps = []) {
+  const { x0, x1, y0, y1 } = region.bbox, hx = (x1 - x0) / n, hy = (y1 - y0) / n, N = n + 2, out = [];
+  const X = i => x0 + (i - 0.637) * hx, Y = j => y0 + (j - 0.611) * hy;
+  const val = (x, y) => { const f = fx(x, y), g = gy(x, y); return { x, y, f, g, m: Math.hypot(f, g) }; };
+  const inside = (x, y) => pointInRegion(region, x, y).where === 'region';
+  const node = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const v = node[j * N + i] = val(X(i), Y(j));
+    v.in = inside(v.x, v.y);
+    if (v.in && !isFinite(v.m)) out.push({ kind: 'undefined', x: v.x, y: v.y });
+  }
+  const G = (Math.sqrt(5) - 1) / 2, ang = (a, b) => Math.abs(Math.atan2(a.f * b.g - a.g * b.f, a.f * b.f + a.g * b.g));
+  let searches = 0;
+  const line = get => {
+    for (let k = 0; k + 1 < N; k++) {
+      const a = get(k), b = get(k + 1);
+      if (!a.in || !b.in || !isFinite(a.m) || !isFinite(b.m)) continue;
+      // a jump: halve towards the larger turn; at a pole or a jump it never settles
+      if (a.m > 0 && b.m > 0 && ang(a, b) >= 1) {
+        let p = a, q = b;
+        for (let it = 0; it < 50; it++) {
+          const c = val((p.x + q.x) / 2, (p.y + q.y) / 2);
+          if (!isFinite(c.m)) { p = q = c; break; }
+          if (!(c.m > 0)) break;
+          if (ang(p, c) >= ang(c, q)) q = c; else p = c;
+        }
+        const bx = (p.x + q.x) / 2, by = (p.y + q.y) / 2;
+        if ((!isFinite(p.m) || (ang(p, q) >= 0.5 && Math.min(p.m, q.m) >= 1e-3 * Math.min(a.m, b.m))) && inside(bx, by))
+          out.push({ kind: isFinite(p.m) && Math.max(p.m, q.m) < 1e6 * Math.max(a.m, b.m) ? 'jump' : 'pole', x: bx, y: by });
+      }
+      // a pole of even order keeps the direction: |field| peaks
+      if (k + 2 >= N) continue;
+      const c = get(k + 2);
+      if (!c.in || !isFinite(c.m) || searches > 2000) continue;
+      if (!(b.m >= Math.max(a.m, c.m) && b.m > 1.1 * Math.min(a.m, c.m))) continue;
+      searches++;
+      const at = t => val(a.x + t * (c.x - a.x), a.y + t * (c.y - a.y));
+      let lo = 0, hi = 1, tp = 1 - G, tr = G, p = at(tp), r = at(tr);
+      for (let it = 0; it < 60 && isFinite(p.m) && isFinite(r.m); it++) {
+        if (p.m > r.m) { hi = tr; tr = tp; r = p; tp = hi - G * (hi - lo); p = at(tp); }
+        else { lo = tp; tp = tr; p = r; tr = lo + G * (hi - lo); r = at(tr); }
+      }
+      const best = !isFinite(p.m) ? p : !isFinite(r.m) ? r : p.m > r.m ? p : r;
+      if ((!isFinite(best.m) || best.m >= 1e12 * Math.min(a.m, c.m)) && inside(best.x, best.y)) out.push({ kind: !isFinite(best.m) ? 'undefined' : 'pole', x: best.x, y: best.y });
+    }
+  };
+  for (let j = 0; j < N; j++) line(i => node[j * N + i]);
+  for (let i = 0; i < N; i++) line(j => node[j * N + i]);
+  // the index of each cell against the fixed points found in it, measured exactly; a cell that disagrees is cut in four,
+  // down to 1/16 of its side, so that what is found is in the region and not in a hole the cell reaches into
+  let exact = 0;
+  const cell = (ax, ay, bx, by, depth) => {
+    if (exact >= 400) return;
+    const ex = 1e-9 * (bx - ax), ey = 1e-9 * (by - ay);
+    let sum = 0;
+    for (const p of fps) {
+      if (p.x < ax - ex || p.x > bx + ex || p.y < ay - ey || p.y > by + ey) continue;
+      const i0 = fpIndex(p);
+      if (i0 === null || p.x < ax + ex || p.x > bx - ex || p.y < ay + ey || p.y > by - ey) return;
+      sum += i0;
+    }
+    exact++;
+    const r = indexOn(polygonShape({ pts: [[ax, ay], [bx, ay], [bx, by], [ax, by]] }, 'cell', 1).curve);
+    if (r.index === sum) return;
+    if (r.index === null && !(r.fail && r.fail.kind === 'singular')) return;   // a fixed point on the cell's edge: counted elsewhere
+    if (depth < 4) {
+      const mx = (ax + bx) / 2, my = (ay + by) / 2;
+      for (const [p, q, s, t] of [[ax, ay, mx, my], [mx, ay, bx, my], [ax, my, mx, by], [mx, my, bx, by]])
+        if (inside((p + s) / 2, (q + t) / 2) || (r.index === null && inside(r.fail.x, r.fail.y))) cell(p, q, s, t, depth + 1);
+      return;
+    }
+    if (r.index === null) { if (inside(r.fail.x, r.fail.y)) out.push({ kind: 'pole', x: r.fail.x, y: r.fail.y }); return; }
+    out.push({ kind: 'index', x: (ax + bx) / 2, y: (ay + by) / 2, index: r.index, sum });
+  };
+  const wrap = d => d - TAU * Math.round(d / TAU), angle = v => Math.atan2(v.g, v.f);
+  for (let j = 0; j + 1 < N; j++) for (let i = 0; i + 1 < N; i++) {
+    const cx = X(i) + hx / 2, cy = Y(j) + hy / 2;
+    if (!inside(cx, cy)) continue;
+    const c = [node[j * N + i], node[j * N + i + 1], node[(j + 1) * N + i + 1], node[(j + 1) * N + i]];
+    if (!c.every(v => isFinite(v.m) && v.m > 0)) continue;
+    let w = 0, unsure = false;
+    for (let k = 0; k < 4; k++) { const d = wrap(angle(c[(k + 1) % 4]) - angle(c[k])); w += d; if (Math.abs(d) > 2 * Math.PI / 3) unsure = true; }
+    w = Math.round(w / TAU);
+    const ex = 1e-9 * hx, ey = 1e-9 * hy;
+    let sum = 0, unknown = false;
+    for (const p of fps) {
+      if (p.x < X(i) - ex || p.x > X(i + 1) + ex || p.y < Y(j) - ey || p.y > Y(j + 1) + ey) continue;
+      const i0 = fpIndex(p);
+      if (i0 === null || p.x < X(i) + ex || p.x > X(i + 1) - ex || p.y < Y(j) + ey || p.y > Y(j + 1) - ey) { unknown = true; break; }
+      sum += i0;
+    }
+    if (unknown || (!unsure && w === sum)) continue;
+    cell(X(i), Y(j), X(i + 1), Y(j + 1), 0);
+  }
+  // the same place found along a row, a column or as a cell is one
+  const uniq = [];
+  for (const b of out) if (!uniq.some(u => Math.hypot(u.x - b.x, u.y - b.y) < 2 * Math.hypot(hx, hy))) uniq.push(b);
+  return uniq.slice(0, 8);
+}
+
+// ----- everything together -----
+
+const BLOCK_TEXT = {
+  leaves: 'The flow leaves the region here.',
+  enters: 'The flow enters the region here.',
+  along: 'The boundary runs along a trajectory here: the flow neither enters nor leaves (f·n = 0 within rounding).',
+  'fixed-on-boundary': 'A fixed point lies on the boundary.',
+  'singular-on-boundary': 'The field is undefined or jumps on the boundary.',
+  unresolved: 'The flow along this curve could not be resolved: the field turns too fast, or two resolutions disagree.',
+  'fixed-inside': 'There are fixed points in the region.',
+  'singular-inside': 'The field has a pole or a jump inside the region, or turns round a small square there in a way the fixed points found do not explain (a pole, or a fixed point the finder missed): the theorem cannot be applied.',
+  'fixed-point-missing': 'A region with no hole that the flow crosses one way only has index +1, so it must contain a fixed point; none was found. Something was missed: check.',
+  'index-contradiction': 'A curve the flow crosses one way only has index +1, and the measured index is not +1. Something is wrong: check.',
+  'no-index': 'The index on a boundary curve could not be measured.',
+};
+
+// The whole report for a region: index on each curve against the fixed points inside, flow through every curve, poles
+// and jumps inside, and what Poincaré–Bendixson allows. opts: st (structure, for the finder), fps (more fixed points to
+// count, e.g. the page's), grid (n for regionBreaks, default 64). →
+// { index: { outer, hole }        each { index, fail } as curveIndex (hole null without a hole),
+//   flow: { outer, hole }         each as boundaryFlow,
+//   fixedPoints                   as regionFixedPoints,
+//   checks: { outer, hole, region }   each { index, sum, unknown, agree }: the index on the curve (for region: outer
+//                                 minus hole) against the sum over the fixed points inside it; agree true / false, or
+//                                 null when there is nothing to compare (no index, or points of unknown index),
+//   breaks                        as regionBreaks, with the fixed points found,
+//   verdict: { trapping, strictlyInward, repelling, strictlyOutward, direction, closedOrbit, blockers, notes, limits } }
+// trapping: no sample anywhere on the boundary has the flow leaving, along it, through a fixed point or undefined, every
+//   vertex included, and both resolutions agree; the only points allowed where f·n is 0 within error are touches with
+//   the flow inward on both sides (by continuity f·n ≤ 0 there, so nothing leaves: Strogatz's own glycolysis pentagon
+//   has four, at its corners), listed in limits.touches. strictlyInward: trapping with no touches at all. repelling and
+//   strictlyOutward: the same outwards (trapping in backward time).
+// direction: 'in' or 'out', the side the blockers are about (trapping or repelling if either holds, else the side with
+//   more of the boundary).
+// closedOrbit: 'exists' only when trapping or repelling, the region has a hole, no fixed point was found in it or on its
+//   boundary, no pole or jump was found inside, and both curves have index +1 as they must; else null.
+// blockers: [{ kind, text, which?, s0?, s1?, s?, x?, y?, x0?, y0?, x1?, y1?, fps?, points? }] with kind one of
+//   'leaves' | 'enters' (an arc where the flow goes the wrong way), 'along', 'fixed-on-boundary', 'singular-on-boundary',
+//   'unresolved', 'fixed-inside' (fps), 'singular-inside' (points), 'fixed-point-missing', 'index-contradiction',
+//   'no-index'. Empty when closedOrbit is 'exists'.
+// notes: sentences about what was found that is not a blocker.
+// limits: { samples, minMargin: { value, which, s, x, y } | null, touches, grid, finder }: the boundary was checked at
+//   `samples` points (finer pass, both curves), the flow crossing it at an angle whose sine was at least minMargin.value;
+//   fixed points are only those the finder found.
+export function analyzeRegion(region, { st = {}, fps = [], grid = 64 } = {}) {
+  const index = { outer: curveIndex(region.outer), hole: region.hole ? curveIndex(region.hole) : null };
+  const flow = { outer: boundaryFlow(region, 'outer'), hole: region.hole ? boundaryFlow(region, 'hole') : null };
+  const fixedPoints = regionFixedPoints(region, { st, fps });
+  const breaks = regionBreaks(region, grid, fixedPoints.all.map(o => o.p));
+  const cmp = (ix, part) => ({ index: ix, sum: part.sum, unknown: part.unknown, agree: ix === null || part.unknown ? null : ix === part.sum });
+  const hi = index.hole ? index.hole.index : 0;
+  const checks = {
+    outer: cmp(index.outer.index, fixedPoints.outer),
+    hole: index.hole ? cmp(index.hole.index, fixedPoints.hole) : null,
+    region: cmp(index.outer.index === null || hi === null ? null : index.outer.index - hi, fixedPoints.region),
+  };
+  return { index, flow, fixedPoints, checks, breaks, verdict: judge(region, index, flow, fixedPoints, breaks, grid) };
+}
+
+function judge(region, index, flow, fp, breaks, grid) {
+  const fl = [flow.outer, flow.hole].filter(Boolean);
+  const only = dir => fl.every(c => c.ok && c.arcs.every(a => a.flow === dir) && c.events.every(e => e.kind === 'touch' && e.side === dir));
+  const touches = fl.flatMap(c => c.events.filter(e => e.kind === 'touch'));
+  // a fixed point the finder puts on the boundary decides it too, even if no sample landed near it
+  const trapping = only('in') && !fp.boundary.length, repelling = only('out') && !fp.boundary.length;
+  const length = dir => fl.reduce((t, c) => t + c.arcs.filter(a => a.flow === dir).reduce((u, a) => u + a.s1 - a.s0, 0), 0);
+  const direction = trapping ? 'in' : repelling ? 'out' : length('in') >= length('out') ? 'in' : 'out';
+  const other = direction === 'in' ? 'out' : 'in';
+  const blockers = [], notes = [];
+  const block = (kind, props = {}) => blockers.push({ kind, text: BLOCK_TEXT[kind], ...props });
+  const ends = (C, a) => { const p = pointAt(C, a.s0), q = pointAt(C, a.s1); return { x0: p.x, y0: p.y, x1: q.x, y1: q.y }; };
+  for (const c of fl) {
+    const C = region[c.which];
+    if (!c.ok) { block('unresolved', { which: c.which }); continue; }
+    for (const a of c.arcs) {
+      if (a.flow === other) block(direction === 'in' ? 'leaves' : 'enters', { which: c.which, s0: a.s0, s1: a.s1, ...ends(C, a) });
+      else if (a.flow === 'along') block('along', { which: c.which, s0: a.s0, s1: a.s1, ...ends(C, a) });
+      else if (a.flow === 'fixed') block('fixed-on-boundary', { which: c.which, s0: a.s0, s1: a.s1, ...ends(C, a) });
+      else if (a.flow === 'unknown') block('singular-on-boundary', { which: c.which, s0: a.s0, s1: a.s1, ...ends(C, a) });
+    }
+    for (const e of c.events) {
+      if (e.kind === 'fixed' && e.s !== undefined) block('fixed-on-boundary', { which: c.which, s: e.s, x: e.x, y: e.y, ...(e.vertex !== undefined ? { vertex: e.vertex } : {}) });
+      if (e.kind === 'singular' && e.s !== undefined) block('singular-on-boundary', { which: c.which, s: e.s, x: e.x, y: e.y });
+    }
+  }
+  for (const b of fp.boundary) if (!blockers.some(k => k.kind === 'fixed-on-boundary' && k.x !== undefined && Math.hypot(k.x - b.p.x, k.y - b.p.y) <= 1e-6 * region.size))
+    block('fixed-on-boundary', { which: b.which, x: b.p.x, y: b.p.y });
+  const inside = [...fp.region.fps, ...fp.boundary.map(b => b.p)];
+  const flowOK = trapping || repelling;
+  if (fp.region.fps.length) block('fixed-inside', { fps: fp.region.fps });
+  if (breaks.length) block('singular-inside', { points: breaks });
+  if (flowOK) {
+    const ix = [index.outer, index.hole].filter(Boolean);
+    if (ix.some(i => i.index === null)) block('no-index');
+    else if (ix.some(i => i.index !== 1)) block('index-contradiction', { index: { outer: index.outer.index, hole: index.hole ? index.hole.index : null } });
+    else if (!region.hole) {
+      if (!inside.length && !breaks.length) block('fixed-point-missing');
+      else notes.push('The flow crosses the boundary one way only, so its index is +1: the fixed points inside must have indices adding up to +1, and there must be at least one.');
+    }
+  }
+  const closedOrbit = flowOK && region.hole && !blockers.length ? 'exists' : null;
+  if (closedOrbit) notes.push(`By the Poincaré–Bendixson theorem the region contains a closed orbit${repelling ? ' (the flow leaves the region on every side, so the region traps trajectories in backward time)' : ''}.`);
+  if (touches.length) notes.push(`The flow is tangent to the boundary at ${touches.length} point${touches.length > 1 ? 's' : ''}, with the flow going the same way on both sides${touches.length > 1 ? ' of each' : ''}.`);
+  let minMargin = null;
+  for (const c of fl) { const m = c.margin[direction]; if (m && (!minMargin || m.value < minMargin.value)) minMargin = m; }
+  return {
+    trapping, strictlyInward: trapping && !touches.length, repelling, strictlyOutward: repelling && !touches.length,
+    direction, closedOrbit, blockers, notes,
+    limits: {
+      samples: fl.reduce((t, c) => t + c.samples, 0), minMargin, touches, grid,
+      finder: 'Fixed points are those found by Newton’s method from a 65 × 65 grid over the region and from the nullcline crossings; one the finder misses is not counted.',
+    },
+  };
 }
 
 // ---------- mass-action reaction network ----------
