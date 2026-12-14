@@ -254,7 +254,7 @@ const polarScalar = E => (x, y, P) => E(Math.hypot(x, y), Math.atan2(y, x), P);
 function buildModel(f, g, E, vars, polar) {
   const used = new Set([...f.params, ...g.params, ...(E ? E.params : [])]);
   const m = { f: f.fn, g: g.fn, E: E ? E.fn : null, used: [...used], vars,
-    polyF: f.poly, polyG: g.poly, crnErr: f.polyErr || g.polyErr, jsonF: f.json, jsonG: g.json };
+    polyF: f.poly, polyG: g.poly, crnErr: f.polyErr || g.polyErr, jsonF: f.json, jsonG: g.json, jsonE: E ? E.json : null };
   if (polar) {
     [m.f, m.g] = polarCart(f.fn, g.fn);
     m.polar = true; m.R = f.fn; m.T = g.fn;
@@ -547,7 +547,11 @@ function integrateDP(x, y, dir, opt) {
       if (opt.times) opt.times.push(t);
       if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) break;
       if (opt.stop && opt.stop(x, y, t)) break;
-      if (!opt.noClose && closes(x, y, sx, sy, maxDist, () => left = true, left)) { pts.push(sx, sy); break; }
+      if (!opt.noClose && closes(x, y, sx, sy, maxDist, () => left = true, left)) {
+        pts.push(sx, sy);
+        if (opt.times) opt.times.push(t + Math.hypot(x - sx, y - sy) / (Math.hypot(fx(x, y), gy(x, y)) || Infinity));
+        break;
+      }
     }
     h *= Math.min(5, Math.max(0.2, 0.9 * Math.pow(tol / (err || 1e-300), 0.2)));
   }
@@ -558,7 +562,8 @@ function integrateDP(x, y, dir, opt) {
 function integrateIM(x, y, dir, opt) {
   const { box, maxSteps, maxDist, stopSpeed } = opt;
   const pts = [x, y], sx = x, sy = y;
-  let left = false;
+  let left = false, t = 0;
+  if (opt.times) opt.times.push(0);
   for (let n = 0; n < maxSteps; n++) {
     const F = fx(x, y), G = gy(x, y), sp = Math.hypot(F, G);
     if (!(sp > stopSpeed)) break;
@@ -570,9 +575,14 @@ function integrateIM(x, y, dir, opt) {
       X = x + h * fx(mx, my); Y = y + h * gy(mx, my);
     }
     if (!isFinite(X) || !isFinite(Y)) break;
-    x = X; y = Y; pts.push(x, y);
+    x = X; y = Y; t += Math.abs(h); pts.push(x, y);
+    if (opt.times) opt.times.push(t);
     if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) break;
-    if (closes(x, y, sx, sy, maxDist, () => left = true, left)) { pts.push(sx, sy); break; }
+    if (closes(x, y, sx, sy, maxDist, () => left = true, left)) {
+      pts.push(sx, sy);
+      if (opt.times) opt.times.push(t + Math.hypot(x - sx, y - sy) / (Math.hypot(fx(x, y), gy(x, y)) || Infinity));
+      break;
+    }
   }
   return pts;
 }
@@ -581,11 +591,12 @@ function integrateIM(x, y, dir, opt) {
 // `closed`: orbits are known to be closed curves (Hamiltonian, or E conserved), so a returning trajectory is snapped
 // shut; that is only honest for level sets, a slow spiral would be drawn as a closed loop.
 // `symplectic`: the system is Hamiltonian, so use the implicit midpoint rule.
-function trajectory(x, y, dir, maxSteps, b, px, { closed = false, symplectic = false } = {}) {
+// `times`: an array that receives the elapsed time |t| of every point (one per x, y pair).
+function trajectory(x, y, dir, maxSteps, b, px, { closed = false, symplectic = false, times = null } = {}) {
   const span = Math.max(b.x1 - b.x0, b.y1 - b.y0);
   const opt = {
     box: { x0: b.x0 - span, x1: b.x1 + span, y0: b.y0 - span, y1: b.y1 + span },
-    maxSteps, maxDist: 2.5 * px, tol: 1e-6 * span, stopSpeed: 1e-7 * span, noClose: !closed,
+    maxSteps, maxDist: 2.5 * px, tol: 1e-6 * span, stopSpeed: 1e-7 * span, noClose: !closed, times,
   };
   return (symplectic ? integrateIM : integrateDP)(x, y, dir, opt);
 }
@@ -703,8 +714,14 @@ function samplePoints(b, n) {
   return out;
 }
 
-// div f as a closed form, differentiated by the Compute Engine; null when it cannot be formed
+// div f as a closed form, differentiated by the Compute Engine; null when it cannot be formed. It depends on the
+// expressions only, so it is kept per model: the Compute Engine can take a second over a long expression.
+const divCache = new WeakMap();
 function symbolicDiv() {
+  if (!divCache.has(model)) divCache.set(model, symbolicDivOf());
+  return divCache.get(model);
+}
+function symbolicDivOf() {
   const vars = model.vars;
   try {
     let d;
@@ -789,6 +806,514 @@ function centerReason(p, st, b) {
     if (exx * eyy - exy * exy > 1e-9 * (exx * exx + eyy * eyy)) return 'E conserved, local extremum';
   }
   return null;
+}
+
+// ---------- chapter 7: ruling out closed orbits (gradient systems, Dulac and Bendixson, Lyapunov functions) ----------
+// Every claim here is "no closed orbit lies entirely in this window", or in the whole plane where that is proved. Each
+// rests on a function being single-valued and C¹ where the orbit would be, so a pole, jump or seam found in the window
+// blocks it. Closed forms come from the Compute Engine as div f does: "identically" means for every parameter value,
+// "at these parameter values" that the closed form vanishes at the sliders' values; finite differences are the fallback.
+
+const isZeroJson = j => j === 0 || (!!j && typeof j === 'object' && !Array.isArray(j) && 'num' in j && parseFloat(j.num) === 0);
+const hasHead = (e, h) => Array.isArray(e) && (e[0] === h || e.some(a => hasHead(a, h)));
+
+// a closed form built from the model's expressions by build() (MathJSON in the model's own variables), evaluated and
+// simplified: { json, zero, latex }, or null when the Compute Engine cannot form it. It depends on the expressions only,
+// not on parameter values, so it is kept per model (the Compute Engine can take a second over a long expression).
+const ceCache = new WeakMap();
+function ceClosed(build, names = []) {
+  let expr;
+  try { expr = build(); } catch { return null; }
+  const key = JSON.stringify([expr, names]);
+  if (!ceCache.has(model)) ceCache.set(model, new Map());
+  const cache = ceCache.get(model);
+  if (cache.has(key)) return cache.get(key);
+  let out = null;
+  try {
+    ce.pushScope();
+    try {
+      for (const v of new Set([...model.vars, ...model.used, ...names])) ce.declare(v, 'real');
+      const d = ce.box(expr).evaluate().simplify();
+      if (d.isValid && !hasHead(d.json, 'D') && !hasHead(d.json, 'Integrate') && !hasHead(d.json, 'Error')) out = { json: d.json, zero: isZeroJson(d.json), latex: d.latex };
+    } finally { ce.popScope(); }
+  } catch { out = null; }
+  cache.set(key, out);
+  return out;
+}
+
+// MathJSON in the model's variables → (x, y, P) => number taking Cartesian x, y, also for a polar model; throws if unsupported
+function closedFn(json) {
+  const vars = model.vars;
+  const code = toJS(json, n => n === vars[0] ? 'x' : n === vars[1] ? 'y' : `P[${JSON.stringify(n)}]`);
+  const fn = new Function('_root', `return (x,y,P) => ${code};`)(_root);
+  return model.polar ? (x, y, Q) => fn(Math.hypot(x, y), Math.atan2(y, x), Q) : fn;
+}
+// The magnitude of the terms a closed form is built from: |a| + |b| for a sum, products of magnitudes, and so on.
+// Rounding in evaluating the form is a few ulps of this, however much the terms cancel. In the same coordinates as
+// closedFn. Throws if unsupported, like closedFn.
+function magJson(e) {
+  if (!Array.isArray(e)) return ['Abs', e];
+  const [h, ...A] = e;
+  switch (h) {
+    case 'Add': case 'Subtract': return ['Add', ...A.map(magJson)];
+    case 'Negate': case 'Delimiter': return magJson(A[0]);
+    case 'Multiply': return ['Multiply', ...A.map(magJson)];
+    case 'Divide': case 'Rational': return ['Divide', magJson(A[0]), ['Abs', A[1]]];
+    case 'Square': return ['Power', magJson(A[0]), 2];
+    case 'Power': return isFinite(numVal(A[1])) ? ['Power', magJson(A[0]), A[1]] : ['Multiply', ['Abs', e], ['Add', 1, magJson(A[1])]];
+    case 'Exp': return ['Multiply', ['Abs', e], ['Add', 1, magJson(A[0])]];
+  }
+  return A.length === 1 ? ['Add', ['Abs', e], magJson(A[0])] : ['Abs', e];
+}
+const ulpsOf = json => { try { const m = closedFn(magJson(json)); return (x, y) => 64 * Number.EPSILON * m(x, y, P); } catch { return () => 0; } };
+const constOf = e => { try { return new Function('_root', 'P', `return ${toJS(e, n => `P[${JSON.stringify(n)}]`)};`)(_root, P); } catch { return NaN; } };
+
+// An entire function of the variables (polynomials, sin, cos, exp, sinh, cosh, and sums, products and compositions of
+// them, with variable-free parts finite at the current parameters) has no pole, jump or seam anywhere in the plane:
+// nothing needs to be searched for, and a conclusion can hold in the whole plane.
+const ENTIRE = new Set(['Sin', 'Cos', 'Exp', 'Sinh', 'Cosh']);
+function entire(e, vars) {
+  if (!hasVar(e, vars)) return isFinite(constOf(e));
+  if (typeof e === 'string') return vars.includes(e);
+  if (!Array.isArray(e)) return false;
+  const [h, ...A] = e, all = () => A.every(a => entire(a, vars));
+  switch (h) {
+    case 'Add': case 'Subtract': case 'Multiply': case 'Negate': case 'Delimiter': case 'Square': return all();
+    case 'Divide': case 'Rational': return !hasVar(A[1], vars) && all() && constOf(A[1]) !== 0;
+    case 'Power': {
+      if (A[0] === 'ExponentialE') return entire(A[1], vars);
+      if (hasVar(A[0], vars)) { const p = numVal(A[1]); return Number.isInteger(p) && p >= 0 && entire(A[0], vars); }
+      return constOf(A[0]) > 0 && entire(A[1], vars);
+    }
+  }
+  if (ENTIRE.has(h)) return all();
+  if (typeof h === 'string' && isUserSym(h) && !FN1[h]) return entire(h, vars) && all();
+  return false;
+}
+const fieldEntire = () => !model.polar && entire(model.jsonF, model.vars) && entire(model.jsonG, model.vars);
+
+// grid lines at offsets no simple number hits, so a singularity at 0, on an axis or at an integer never sits on a node
+const SILVER = 0.3819660112501051, GOLDEN = 0.6180339887498949;
+function jitterAxis(lo, hi, n, frac) {
+  const h = (hi - lo) / n, out = [lo];
+  for (let k = 0; lo + (frac + k) * h < hi; k++) out.push(lo + (frac + k) * h);
+  out.push(hi);
+  return out;
+}
+
+// How fn behaves along the segment A → B, given fa = fn(A), fb = fn(B): null where it is C¹ at every scale down to
+// rounding, else { x, y, kind }. The departure from straightness d = |f(mid) − (f(a) + f(b))/2| is followed into whichever
+// of the left, middle and right half-intervals has the largest (the middle one keeps a singularity that sits on a
+// midpoint away from the ends). d shrinks like len² where f is C², like len at a corner, stays put at a jump, grows at a pole.
+function edgeSingular(fn, ax, ay, bx, by, fa, fb) {
+  const at = t => fn(ax + t * (bx - ax), ay + t * (by - ay)), where = t => ({ x: ax + t * (bx - ax), y: ay + t * (by - ay) });
+  const L = Math.hypot(bx - ax, by - ay);
+  const res = 1e3 * Number.EPSILON * (Math.abs(ax) + Math.abs(ay) + Math.abs(bx) + Math.abs(by) + L) / L;   // finest t that still moves the point
+  let lo = 0, hi = 1, flo = fa, fhi = fb, fm = at(0.5);
+  const top0 = Math.max(Math.abs(fa), Math.abs(fb)), dev = [];
+  for (let k = 0; k < 64; k++) {
+    const len = hi - lo, q1 = at(lo + len / 4), q3 = at(lo + 3 * len / 4);
+    for (const [v, t] of [[fm, lo + len / 2], [q1, lo + len / 4], [q3, lo + 3 * len / 4]])
+      if (!isFinite(v)) return { ...where(t), kind: Number.isNaN(v) ? 'undefined' : 'pole' };
+    const d0 = Math.abs(fm - (flo + fhi) / 2);
+    const parts = [[lo, lo + len / 2, flo, fm, q1], [lo + len / 4, lo + 3 * len / 4, q1, q3, fm], [lo + len / 2, hi, fm, fhi, q3]];
+    let best = parts[0], dB = -1;
+    for (const p of parts) { const d = Math.abs(p[4] - (p[2] + p[3]) / 2); if (d > dB) { dB = d; best = p; } }
+    const noise = 64 * Number.EPSILON * Math.max(Math.abs(flo), Math.abs(fhi), Math.abs(fm), Math.abs(q1), Math.abs(q3));
+    if (dB <= noise) return null;                          // straight to rounding: smooth at this scale
+    if (k === 0 && dB < 0.3 * d0) return null;             // shrinking at the C² rate (a quarter per halving) from the start
+    dev.push(dB);
+    if (dev.length > 3 && dB < 0.03 * dev[dev.length - 4]) return null;   // 1/64 over three halvings: C²
+    [lo, hi, flo, fhi, fm] = best;
+    if (hi - lo < res) break;
+  }
+  const n = dev.length;
+  if (n < 8) return null;                                  // too near rounding to judge
+  const alpha = Math.log2(dev[n - 7] / dev[n - 1]) / 6;    // d ∝ len^alpha over the last six halvings
+  const top = Math.max(Math.abs(flo), Math.abs(fhi), Math.abs(fm)), t = (lo + hi) / 2;
+  if (alpha < 0.4) return { ...where(t), kind: top > 10 * top0 ? 'pole' : 'jump' };
+  if (alpha < 1.6) return { ...where(t), kind: 'notC1' };
+  return null;
+}
+
+// A pole at an isolated point need not come near any grid edge. Zoom on a local maximum of |f|: a smooth peak levels
+// off, a pole keeps growing however far one zooms (a logarithmic one too, by a fixed amount per halving).
+function zoomPeak(mag, cx, cy, h, b) {
+  const scale0 = Math.abs(cx) + Math.abs(cy) + Math.max(b.x1 - b.x0, b.y1 - b.y0), hist = [];
+  for (let k = 0; k < 48; k++) {
+    let best = -Infinity, bx = cx, by = cy;
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+      const x = Math.min(b.x1, Math.max(b.x0, cx + i * h / 2)), y = Math.min(b.y1, Math.max(b.y0, cy + j * h / 2)), v = mag(x, y);
+      if (!isFinite(v)) return { x, y, kind: Number.isNaN(v) ? 'undefined' : 'pole' };
+      if (v > best) { best = v; bx = x; by = y; }
+    }
+    hist.push(best); cx = bx; cy = by; h /= 2;
+    if (h < 1e3 * Number.EPSILON * scale0) break;
+  }
+  const K = hist.length - 1;
+  return K >= 12 && hist[K] - hist[K - 5] > 1e-6 * hist[K] ? { x: cx, y: cy, kind: 'pole' } : null;
+}
+
+// Where functions stop being C¹ in the window b. fns: [{ name, fn: (x, y) => number }]. Returns { points: [{ x, y, kind,
+// of }], count } with kind 'undefined' (not a number), 'pole' (grows without bound), 'jump', or 'notC1' (continuous, but
+// the slope is not: a corner, a cusp). Checked: every edge of a jittered n × n grid (edgeSingular), and the local maxima
+// of |f| (zoomPeak). Not seen: a point where f is bounded but not differentiable (a cone), a pole too weak to make a
+// peak against the rest of the field, a jump smaller than rounding.
+export function singularities(fns, b, { n = 48, max = 12 } = {}) {
+  const span = Math.max(b.x1 - b.x0, b.y1 - b.y0);
+  const xs = jitterAxis(b.x0, b.x1, n, SILVER), ys = jitterAxis(b.y0, b.y1, n, GOLDEN), NX = xs.length, NY = ys.length;
+  const points = [];
+  let count = 0;
+  const add = (p, of) => {
+    count++;
+    if (points.length < max && !points.some(q => q.kind === p.kind && q.of === of && Math.hypot(q.x - p.x, q.y - p.y) < 0.05 * span)) points.push({ ...p, of });
+  };
+  for (const { name, fn } of fns) {
+    const v = new Float64Array(NX * NY);
+    for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const val = v[j * NX + i] = fn(xs[i], ys[j]);
+      if (!isFinite(val)) add({ x: xs[i], y: ys[j], kind: Number.isNaN(val) ? 'undefined' : 'pole' }, name);
+    }
+    for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const a = v[j * NX + i];
+      if (!isFinite(a)) continue;
+      if (i + 1 < NX && isFinite(v[j * NX + i + 1])) { const s = edgeSingular(fn, xs[i], ys[j], xs[i + 1], ys[j], a, v[j * NX + i + 1]); if (s) add(s, name); }
+      if (j + 1 < NY && isFinite(v[(j + 1) * NX + i])) { const s = edgeSingular(fn, xs[i], ys[j], xs[i], ys[j + 1], a, v[(j + 1) * NX + i]); if (s) add(s, name); }
+    }
+    const peaks = [];
+    for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const m = Math.abs(v[j * NX + i]);
+      if (!isFinite(m)) continue;
+      let top = true, flat = true;
+      for (let dj = -1; dj <= 1 && top; dj++) for (let di = -1; di <= 1; di++) {
+        const I = i + di, J = j + dj;
+        if ((!di && !dj) || I < 0 || J < 0 || I >= NX || J >= NY) continue;
+        const q = Math.abs(v[J * NX + I]);
+        if (q > m) { top = false; break; }
+        if (q < m) flat = false;
+      }
+      if (top && !flat) peaks.push([m, xs[i], ys[j]]);
+    }
+    peaks.sort((p, q) => q[0] - p[0]);
+    const h = 2 * Math.max((b.x1 - b.x0) / n, (b.y1 - b.y0) / n);
+    for (const [, x, y] of peaks.slice(0, 24)) { const s = zoomPeak((X, Y) => Math.abs(fn(X, Y)), x, y, h, b); if (s) add(s, name); }
+  }
+  return { points, count };
+}
+
+// A polar model's x, y field at the origin is continuous and C¹ only if ṙ and θ̇ fit together there, which the grid
+// cannot see: the trouble sits at one point, where |field| need not peak. (F(ρe) + F(−ρe) − 2F(0))/ρ shrinks with ρ for
+// a C¹ field and does not at a corner or jump.
+function polarOriginSingular(b) {
+  if (!model.polar || !(b.x0 <= 0 && b.x1 >= 0 && b.y0 <= 0 && b.y1 >= 0)) return null;
+  const span = Math.max(b.x1 - b.x0, b.y1 - b.y0), f0 = fx(0, 0), g0 = gy(0, 0);
+  if (!isFinite(f0) || !isFinite(g0)) return { x: 0, y: 0, kind: 'undefined', of: 'field' };
+  const q = [0, 0], rhos = [1e-4 * span, 1e-5 * span];
+  for (let k = 0; k < 2; k++) for (let s = 0; s < 16; s++) {
+    const t = s * Math.PI / 8 + 0.1, ex = rhos[k] * Math.cos(t), ey = rhos[k] * Math.sin(t);
+    const v = Math.hypot(fx(ex, ey) + fx(-ex, -ey) - 2 * f0, gy(ex, ey) + gy(-ex, -ey) - 2 * g0) / rhos[k];
+    if (!isFinite(v)) return { x: 0, y: 0, kind: 'undefined', of: 'field' };
+    q[k] = Math.max(q[k], v);
+  }
+  const r1 = 1e-2 * span, ref = Math.hypot(fx(r1, 0) - f0, gy(r1, 0) - g0) / r1 + Math.hypot(fx(0, r1) - f0, gy(0, r1) - g0) / r1;
+  return q[0] > 1e-6 * ref && q[1] > 0.3 * q[0] ? { x: 0, y: 0, kind: q[1] > 3 * q[0] ? 'jump' : 'notC1', of: 'field' } : null;
+}
+
+// the field's own singular points in the window (none if it is entire)
+function fieldSingular(b) {
+  if (fieldEntire()) return [];
+  const out = singularities([{ name: 'f', fn: fx }, { name: 'g', fn: gy }], b).points, o = polarOriginSingular(b);
+  if (o) out.unshift(o);
+  return out;
+}
+const fmtPt = p => `(${fmt(p.x)}, ${fmt(p.y)})`;
+const KIND = { pole: 'a pole', jump: 'a jump', notC1: 'a corner (not C¹)', undefined: 'no value' };
+const singText = s => s.slice(0, 2).map(p => `${p.of === 'f' || p.of === 'g' ? 'the field' : p.of} has ${KIND[p.kind]} near ${fmtPt(p)}`).join('; ') + (s.length > 2 ? ` (and ${s.length - 2} more such point${s.length > 3 ? 's' : ''})` : '');
+
+// ±1 when the polynomial json (coefficients at the current parameters) is, term by term, c·x^(2i)·y^(2j) with every c of
+// one sign: then that is its sign everywhere, and it vanishes at most on the axes (zero: where). strict: a nonzero
+// constant term, so it never vanishes. null when it is not such a polynomial.
+function polySign(json) {
+  if (model.polar) return null;
+  let poly;
+  try { poly = collect(polyOf(json, model.vars)); } catch { return null; }
+  let s = 0, strict = false, pureX = false, pureY = false;
+  for (const m of poly) {
+    const c = m.n * Object.entries(m.f).reduce((acc, [k, p]) => acc * Math.pow(factorVal(k), p), 1);
+    if (!isFinite(c)) return null;
+    if (c === 0) continue;
+    if (m.a % 2 || m.b % 2 || (s && Math.sign(c) !== s)) return null;
+    s = Math.sign(c);
+    if (!m.a && !m.b) strict = true;
+    if (m.a && !m.b) pureX = true;
+    if (m.b && !m.a) pureY = true;
+  }
+  if (!s) return null;
+  const [X, Y] = model.vars;
+  return { sign: s, strict, zero: strict ? 'nowhere' : pureX && pureY ? 'the origin' : pureX ? `${X} = 0` : pureY ? `${Y} = 0` : 'the axes' };
+}
+
+// The sign of D over the window, cell by cell on a jittered n × n grid. zeroTol(x, y) is what counts as zero there:
+// rounding in D (see ulpsOf), and the scale of what D measures. A cell is certain when its corners and centre share a sign and the least of them exceeds four times
+// the centre's departure from the corners' mean (what a smooth D can do between samples); any other cell is searched
+// for the opposite sign by zooming on the extreme of D. Returns { status, sign, touch, where }: status 'strict' (one
+// sign, certain everywhere), 'weak' (one sign, but D comes down to 0 at the points in touch), 'mixed' (both signs, at
+// where), 'zero' (D = 0 at every sample), 'zeroRegion' (D = 0 on a sizeable part), 'undefined' (D has no value at where).
+function signScan(D, zeroTol, b, n = 64) {
+  const xs = jitterAxis(b.x0, b.x1, n, SILVER), ys = jitterAxis(b.y0, b.y1, n, GOLDEN), NX = xs.length, NY = ys.length;
+  const v = new Float64Array(NX * NY), c = new Float64Array((NX - 1) * (NY - 1)), span = Math.max(b.x1 - b.x0, b.y1 - b.y0);
+  const cls = (val, x, y) => !isFinite(val) ? NaN : Math.abs(val) <= zeroTol(x, y) ? 0 : Math.sign(val);
+  let pos = 0, neg = 0, zero = 0, total = 0;
+  const bad = [], posAt = [], negAt = [];
+  const tally = (val, x, y) => {
+    const k = cls(val, x, y);
+    total++;
+    if (Number.isNaN(k)) { if (bad.length < 10) bad.push({ x, y }); }
+    else if (k > 0) { pos++; if (posAt.length < 10) posAt.push({ x, y }); }
+    else if (k < 0) { neg++; if (negAt.length < 10) negAt.push({ x, y }); }
+    else zero++;
+    return k;
+  };
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) tally(v[j * NX + i] = D(xs[i], ys[j]), xs[i], ys[j]);
+  for (let j = 0; j + 1 < NY; j++) for (let i = 0; i + 1 < NX; i++) {
+    const x = (xs[i] + xs[i + 1]) / 2, y = (ys[j] + ys[j + 1]) / 2;
+    tally(c[j * (NX - 1) + i] = D(x, y), x, y);
+  }
+  if (bad.length) return { status: 'undefined', sign: null, where: bad, touch: [] };
+  if (!pos && !neg) return { status: 'zero', sign: 0, where: [], touch: [] };
+  if (pos && neg) return { status: 'mixed', sign: 0, where: [...posAt.slice(0, 5), ...negAt.slice(0, 5)], pos: posAt, neg: negAt, touch: [] };
+  const s = neg ? -1 : 1;
+  if (zero > 0.02 * total) return { status: 'zeroRegion', sign: s, where: [], touch: [] };
+  const touch = [];
+  let searched = 0, unsearched = 0;
+  for (let j = 0; j + 1 < NY; j++) for (let i = 0; i + 1 < NX; i++) {
+    const q = [v[j * NX + i], v[j * NX + i + 1], v[(j + 1) * NX + i], v[(j + 1) * NX + i + 1]], m = c[j * (NX - 1) + i];
+    const dev = Math.abs(m - (q[0] + q[1] + q[2] + q[3]) / 4), least = Math.min(...q.map(t => s * t), s * m);
+    if (least > 4 * dev) continue;
+    if (touch.some(p => p.x >= xs[i] - 1e-12 * span && p.x <= xs[i + 1] + 1e-12 * span && p.y >= ys[j] - 1e-12 * span && p.y <= ys[j + 1] + 1e-12 * span)) continue;
+    if (++searched > 400) { unsearched++; continue; }
+    // the most opposite value near this cell: zoom on the maximum of −s·D
+    let cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2, hx = xs[i + 1] - xs[i], hy = ys[j + 1] - ys[j], best = -Infinity;
+    for (let k = 0; k < 36; k++) {
+      let bx = cx, by = cy;
+      for (let a = -2; a <= 2; a++) for (let e = -2; e <= 2; e++) {
+        const x = Math.min(b.x1, Math.max(b.x0, cx + a * hx / 4)), y = Math.min(b.y1, Math.max(b.y0, cy + e * hy / 4)), w = -s * D(x, y);
+        if (!isFinite(w)) return { status: 'undefined', sign: null, where: [{ x, y }], touch: [] };
+        if (w > best) { best = w; bx = x; by = y; }
+      }
+      cx = bx; cy = by; hx /= 2; hy /= 2;
+    }
+    const tol = zeroTol(cx, cy), cellSize = Math.max(...q.map(Math.abs), Math.abs(m));
+    if (best > tol) return { status: 'mixed', sign: 0, where: [{ x: cx, y: cy }, ...(s < 0 ? negAt : posAt).slice(0, 4)], pos: s < 0 ? [{ x: cx, y: cy }] : posAt, neg: s < 0 ? negAt : [{ x: cx, y: cy }], touch: [] };
+    if (best < -1e-3 * cellSize) continue;                  // the cell's extreme is clearly of the one sign, against its own values: certain after all
+    touch.push({ x: cx, y: cy });
+  }
+  return { status: touch.length || unsearched ? 'weak' : 'strict', sign: s, touch, where: touch.slice(0, 10), unsearched };
+}
+
+// 1. Gradient systems (Strogatz 7.2). ẋ = −∂V/∂x, ẏ = −∂V/∂y exactly when ∂f/∂y = ∂g/∂x (on a simply connected region).
+// Then V falls along every non-constant orbit, so there are no closed orbits. The test is the closed form of the curl
+// (polar: ∂(r²θ̇)/∂r − ∂ṙ/∂θ, r times the same thing), checked like div f. But V must be single-valued: the field of the
+// angle, (y, −x)/(x² + y²), is curl-free and every orbit is a circle. So the field must have no singularity in the window.
+// Returns { status, how, curl, singular, scope, noClosedOrbits, potential, text }:
+//   status 'gradient' | 'not-gradient' | 'blocked' (curl-free, but the field is singular in the window) | 'undecided';
+//   how 'identically' | 'parameters' (closed form, zero at these values) | 'finite-differences';
+//   curl: max |∂f/∂y − ∂g/∂x| in view relative to the Jacobian's size; scope 'plane' (the field is entire) | 'window';
+//   potential: V from gradientGrid is single-valued here, so its contours mean something.
+export function gradientCheck(b) {
+  const vars = model.vars, pts = samplePoints(b, 300);
+  let sc = 0, finite = 0;
+  for (const [x, y] of pts) { const J = jac(x, y); if (J.every(isFinite)) { finite++; sc = Math.max(sc, Math.abs(J[0]) + Math.abs(J[1]) + Math.abs(J[2]) + Math.abs(J[3])); } }
+  const sym = ceClosed(() => model.polar
+    ? ['Subtract', ['D', ['Multiply', ['Square', vars[0]], model.jsonG], vars[0]], ['D', model.jsonF, vars[1]]]
+    : ['Subtract', ['D', model.jsonF, vars[1]], ['D', model.jsonG, vars[0]]]);
+  const res = { status: 'not-gradient', how: null, curl: NaN, singular: [], scope: null, noClosedOrbits: false, potential: false, text: '' };
+  let ok;
+  if (sym && sym.zero) { res.how = 'identically'; res.curl = 0; ok = true; }
+  else {
+    let fn = null;
+    if (sym) try { fn = closedFn(sym.json); } catch { fn = null; }
+    let m = 0, cnt = 0;
+    for (const [x, y] of pts) {
+      const J = fn ? null : jac(x, y), v = fn ? fn(x, y, P) / (model.polar ? Math.hypot(x, y) : 1) : J[1] - J[2];
+      if (isFinite(v)) { m = Math.max(m, Math.abs(v)); cnt++; }
+    }
+    if (cnt <= 50 || finite <= 50) return { ...res, status: 'undecided', text: 'Too few points in view where the field has a value.' };
+    res.how = fn ? 'parameters' : 'finite-differences';
+    res.curl = m / (sc || 1);
+    ok = fn ? m <= 1e-12 * sc : m < 1e-8 * sc;
+  }
+  const curlName = `∂f/∂${vars[1]} − ∂g/∂${vars[0]}`;
+  if (!ok) return { ...res, text: `Not a gradient system: ${curlName} reaches ${fmt(res.curl)} of the Jacobian's size in view.` };
+  const why = res.how === 'identically' ? `${curlName} ≡ 0 identically` : res.how === 'parameters' ? `${curlName} = 0 at these parameter values` : `${curlName} < 10⁻⁸ relative, by finite differences`;
+  const sing = fieldSingular(b);
+  if (sing.length) return { ...res, status: 'blocked', singular: sing,
+    text: `${why}, but ${singText(sing)}. Round such a point V can be many-valued (the field of an angle is curl-free and its orbits are circles), so nothing follows about closed orbits in this window.` };
+  const plane = fieldEntire();
+  return { ...res, status: 'gradient', scope: plane ? 'plane' : 'window', noClosedOrbits: true, potential: true,
+    text: `Gradient system: ${why}, and the field is smooth ${plane ? 'everywhere' : 'in the window'}. V decreases along every orbit that is not a fixed point, so no closed orbit ${plane ? 'exists' : 'lies entirely in this window'}.` };
+}
+
+// V with f = −∂V/∂x, g = −∂V/∂y on the grid G (from sampleGrid(null, ...)): line integrals from the bottom-left corner,
+// along the bottom row and then up each column, three-point Gauss–Legendre on each cell (exact for quintics).
+// Meaningful only where gradientCheck says potential.
+const GL3 = [[-Math.sqrt(0.6), 5 / 9], [0, 8 / 9], [Math.sqrt(0.6), 5 / 9]];
+export function gradientGrid(G) {
+  const { nx, ny, xs, ys, v } = G, y0 = ys[0];
+  const seg = (fn, a, c) => { let s = 0; for (const [t, w] of GL3) s += w * fn((a + c) / 2 + t * (c - a) / 2); return s * (c - a) / 2; };
+  v[0] = 0;
+  for (let i = 1; i < nx; i++) v[i] = v[i - 1] - seg(x => fx(x, y0), xs[i - 1], xs[i]);
+  for (let i = 0; i < nx; i++) {
+    const x = xs[i];
+    for (let j = 1; j < ny; j++) v[j * nx + i] = v[(j - 1) * nx + i] - seg(y => gy(x, y), ys[j - 1], ys[j]);
+  }
+  return G;
+}
+
+// 2. Dulac's criterion (Strogatz 7.2): if B is C¹ on a simply connected region R and div(B·f) has one sign on R, there is
+// no closed orbit lying entirely in R. (Green: ∬ div(Bf) dA over the inside of such an orbit equals ∮ B (f dy − g dx) = 0.)
+// The same argument works when div(Bf) ≤ 0 and vanishes only on a curve: any open region still has a strictly negative
+// integral. B = 1 (no B given) is Bendixson's criterion on div f.
+// B: compileLatex output in the model's variables (r, θ for a polar model), a LaTeX string, or null. Its parameters
+// must have values in P. opts.grid = [nx, ny] adds a display grid of div(Bf) and its zero contour.
+// Returns { status, sign, proof, scope, noClosedOrbits, how, tex, fn, singular, where, touch, grid, zero, bendixson, text }:
+//   status 'strict' (one sign throughout) | 'weak' (one sign, reaching 0 at touch) | 'mixed' (both signs, at where) |
+//     'zero' (≡ 0: says nothing) | 'zeroRegion' (0 on part of the window) | 'blocked' (B or the field singular in the
+//     window, at singular; sign still says what was seen) | 'undecided' | 'error';
+//   sign −1 | 1 | 0 | null; proof 'symbolic' (a polynomial with every term of one sign, even powers) | 'sampled';
+//   noClosedOrbits: true only for 'strict', or 'weak' with proof 'symbolic'; scope 'plane' | 'window' when it is;
+//   how 'identically' | 'symbolic' | 'finite-differences'; fn(x, y): div(Bf) at the current parameters.
+export function dulac(b, B = null, { grid = null } = {}) {
+  const vars = model.vars, span = Math.max(b.x1 - b.x0, b.y1 - b.y0);
+  const base = { status: 'error', sign: null, proof: null, scope: null, noClosedOrbits: false, how: null, tex: null, fn: null,
+    singular: [], where: [], touch: [], grid: null, zero: null, bendixson: !B, text: '' };
+  if (typeof B === 'string') {
+    try { B = B.trim() ? compileLatex(B, vars) : null; } catch (e) { return { ...base, text: `B: ${e.message}` }; }
+    base.bendixson = !B;
+  }
+  if (B) for (const n of B.params) if (!(n in P) || !isFinite(P[n])) return { ...base, text: `B uses ${n}, which has no value.` };
+  const name = B ? 'div(B·f)' : 'div f';
+  const Bfn = B ? B.fn : null;
+  const Bc = !B ? () => 1 : model.polar ? (x, y) => Bfn(Math.hypot(x, y), Math.atan2(y, x), P) : (x, y) => Bfn(x, y, P);
+  const Bj = B ? B.json : 1;
+  const sym = ceClosed(() => model.polar
+    // polar: div v = (1/r) ∂(r v_r)/∂r + (1/r) ∂v_θ/∂θ with v_r = Bṙ, v_θ = B r θ̇
+    ? ['Add', ['Divide', ['D', ['Multiply', vars[0], Bj, model.jsonF], vars[0]], vars[0]], ['D', ['Multiply', Bj, model.jsonG], vars[1]]]
+    : ['Add', ['D', ['Multiply', Bj, model.jsonF], vars[0]], ['D', ['Multiply', Bj, model.jsonG], vars[1]]], B ? B.params : []);
+  if (sym && sym.zero) return { ...base, status: 'zero', sign: 0, how: 'identically', tex: '0', fn: () => 0,
+    text: `${name} ≡ 0 identically: this ${B ? 'B' : 'criterion'} says nothing about closed orbits.` };
+  let D = null, how = 'symbolic', ulps = () => 0;
+  if (sym) try { const f0 = closedFn(sym.json); D = (x, y) => f0(x, y, P); ulps = ulpsOf(sym.json); } catch { D = null; }
+  if (!D) {
+    how = 'finite-differences';
+    const step = (x, y) => 1e-6 * (span + Math.abs(x) + Math.abs(y));
+    D = (x, y) => {
+      const h = step(x, y);
+      return (Bc(x + h, y) * fx(x + h, y) - Bc(x - h, y) * fx(x - h, y) + Bc(x, y + h) * gy(x, y + h) - Bc(x, y - h) * gy(x, y - h)) / (2 * h);
+    };
+    ulps = (x, y) => 64 * Number.EPSILON * Math.abs(Bc(x, y)) * (Math.abs(fx(x, y)) + Math.abs(gy(x, y))) / step(x, y);
+  }
+  // zero at (x, y): rounding in D, or 10⁻⁹ of the size of the terms it is made of, B·div f and ∇B·f
+  const zeroTol = (x, y) => {
+    const h = 1e-6 * (span + Math.abs(x) + Math.abs(y)), J = jac(x, y), Bv = Bc(x, y);
+    const Bx = (Bc(x + h, y) - Bc(x - h, y)) / (2 * h), By = (Bc(x, y + h) - Bc(x, y - h)) / (2 * h);
+    return Math.max(ulps(x, y), 1e-9 * (Math.abs(Bv) * (Math.abs(J[0]) + Math.abs(J[3])) + Math.abs(Bx * fx(x, y)) + Math.abs(By * gy(x, y))));
+  };
+  const out = { ...base, how, tex: sym ? sym.latex : null, fn: D };
+  const BEnt = !B || (!model.polar && entire(B.json, vars)), fEnt = fieldEntire();
+  const sing = [...fieldSingular(b), ...(BEnt ? [] : singularities([{ name: 'B', fn: Bc }], b).points)];
+  const sg = signScan(D, zeroTol, b);
+  out.sign = sg.sign; out.where = sg.where; out.touch = sg.touch;
+  if (grid) {
+    const G = sampleGrid(D, b, grid[0], grid[1]);
+    out.grid = G; out.zero = contour(G, 0, D);
+  }
+  const ps = sym ? polySign(sym.json) : null;
+  const lt = sg.sign < 0 ? '<' : '>', le = sg.sign < 0 ? '≤' : '≥';
+  if (sing.length || sg.status === 'undefined') {
+    const pts = sing.length ? sing : sg.where.map(p => ({ ...p, kind: 'undefined', of: name }));
+    return { ...out, status: 'blocked', singular: pts,
+      text: `${singText(pts)}. Dulac's criterion needs a simply connected region where B and the field are C¹: move the window off ${pts.length > 1 ? 'these points' : 'it'}${sg.status === 'strict' ? ` (elsewhere ${name} ${lt} 0 throughout)` : ''}.` };
+  }
+  const where = sg.where.slice(0, 2).map(fmtPt).join(', ');
+  switch (sg.status) {
+    case 'zero': return { ...out, status: 'zero', sign: 0, text: `${name} = 0 at these parameter values: no conclusion.` };
+    case 'zeroRegion': return { ...out, status: 'zeroRegion', text: `${name} vanishes on part of the window: no conclusion.` };
+    case 'mixed': return { ...out, status: 'mixed', text: `${name} takes both signs in the window (e.g. near ${where}): this ${B ? 'B' : 'criterion'} says nothing.` };
+    case 'strict': {
+      const symb = !!ps && ps.sign === sg.sign && ps.strict, scope = symb && fEnt && BEnt ? 'plane' : 'window';
+      return { ...out, status: 'strict', proof: symb ? 'symbolic' : 'sampled', scope, noClosedOrbits: true,
+        text: `${name} ${lt} 0 ${scope === 'plane' ? 'everywhere' : 'throughout the window'}${symb ? '' : ' (sampled, with a margin)'}: no closed orbit lies entirely in ${scope === 'plane' ? 'the plane' : 'this window'} (${B ? 'Dulac' : 'Bendixson'}).` };
+    }
+    case 'weak': {
+      if (ps && ps.sign === sg.sign) {
+        const scope = fEnt && BEnt ? 'plane' : 'window';
+        return { ...out, status: 'weak', proof: 'symbolic', scope, noClosedOrbits: true,
+          text: `${name} ${le} 0, zero only on ${ps.zero}: still no closed orbit in ${scope === 'plane' ? 'the plane' : 'this window'}, since the integral over the inside of any loop is strictly ${sg.sign < 0 ? 'negative' : 'positive'}.` };
+      }
+      return { ...out, status: 'weak', proof: 'sampled',
+        text: `${name} ${le} 0 at every sample but comes down to 0 near ${where}. If it never turns ${sg.sign < 0 ? 'positive' : 'negative'} there, closed orbits are still ruled out (zero on a curve does not spoil the integral), but sampling cannot certify the sign at those points.` };
+    }
+  }
+  return { ...out, status: 'undecided', text: 'No conclusion.' };
+}
+
+// What a Lyapunov-type E says about closed orbits. On a closed orbit E returns to its value, so ∮ dE/dt dt = 0: if
+// dE/dt ≤ 0 everywhere in the window, a closed orbit there would have to lie where dE/dt = 0. So: dE/dt < 0 except at
+// fixed points ⇒ none (a closed orbit contains no fixed point). dE/dt (either sign, strictly) works the same way.
+// fps: the fixed points found (to recognise where dE/dt = 0 because the field is 0).
+// Returns { status, sign, proof, noClosedOrbits, how, singular, touch, leaves, text }:
+//   status 'strict' (dE/dt of one sign except at fixed points) | 'weak' (also 0 at touch, away from fixed points; leaves:
+//     whether orbits through those points do lose E) | 'conserved' | 'mixed' | 'zeroRegion' | 'blocked' | 'noE';
+//   noClosedOrbits: 'strict', or 'weak' with a symbolic proof (a polynomial dE/dt with every term of one sign, even
+//   powers: zero at most on the axes, which hold no loop). 'weak' sampled makes no claim.
+export function lyapunovOrbits(b, fps = []) {
+  const base = { status: 'noE', sign: null, proof: null, noClosedOrbits: false, how: null, singular: [], touch: [], leaves: null, text: '' };
+  if (!model.E) return { ...base, text: 'No E given.' };
+  const vars = model.vars, span = Math.max(b.x1 - b.x0, b.y1 - b.y0), E = (x, y) => model.E(x, y, P);
+  // dE/dt = ∂E/∂u u̇ + ∂E/∂v v̇ in the model's own variables (x, y or r, θ), as written
+  const sym = model.jsonE ? ceClosed(() => ['Add', ['Multiply', ['D', model.jsonE, vars[0]], model.jsonF], ['Multiply', ['D', model.jsonE, vars[1]], model.jsonG]]) : null;
+  if (sym && sym.zero) return { ...base, status: 'conserved', how: 'identically', text: 'dE/dt ≡ 0: E is conserved, and its level curves may well be closed orbits.' };
+  const gradE = (x, y) => { const h = 1e-6 * (span + Math.abs(x) + Math.abs(y)); return [(E(x + h, y) - E(x - h, y)) / (2 * h), (E(x, y + h) - E(x, y - h)) / (2 * h)]; };
+  let Ed = null, how = 'symbolic', ulps = () => 0;
+  if (sym) try { const f0 = closedFn(sym.json); Ed = (x, y) => f0(x, y, P); ulps = ulpsOf(sym.json); } catch { Ed = null; }
+  if (!Ed) {
+    how = 'finite-differences';
+    Ed = (x, y) => { const [a, c] = gradE(x, y); return a * fx(x, y) + c * gy(x, y); };
+    ulps = (x, y) => 64 * Number.EPSILON * Math.abs(E(x, y)) * Math.hypot(fx(x, y), gy(x, y)) / (1e-6 * (span + Math.abs(x) + Math.abs(y)));
+  }
+  const zeroTol = (x, y) => { const [a, c] = gradE(x, y); return Math.max(ulps(x, y), 1e-9 * Math.hypot(a, c) * Math.hypot(fx(x, y), gy(x, y))); };
+  const out = { ...base, how };
+  const EEnt = !model.polar && model.jsonE && entire(model.jsonE, vars);
+  const sing = [...fieldSingular(b), ...(EEnt ? [] : singularities([{ name: 'E', fn: E }], b).points)];
+  if (sing.length) return { ...out, status: 'blocked', singular: sing, text: `${singText(sing)}: E must be C¹ in the window for this argument; move the window off it.` };
+  const sg = signScan(Ed, zeroTol, b);
+  out.sign = sg.sign;
+  if (sg.status === 'undefined') return { ...out, status: 'blocked', singular: sg.where.map(p => ({ ...p, kind: 'undefined', of: 'dE/dt' })), text: 'dE/dt has no value somewhere in the window.' };
+  if (sg.status === 'zero') return { ...out, status: 'conserved', text: 'dE/dt = 0 at every sample: E is conserved here, and its level curves may be closed orbits.' };
+  if (sg.status === 'zeroRegion') return { ...out, status: 'zeroRegion', text: 'dE/dt = 0 on part of the window: no conclusion about closed orbits.' };
+  if (sg.status === 'mixed') return { ...out, status: 'mixed', text: `dE/dt takes both signs in the window (e.g. near ${sg.where.slice(0, 2).map(fmtPt).join(', ')}): no conclusion about closed orbits.` };
+  const lt = sg.sign < 0 ? '<' : '>', le = sg.sign < 0 ? '≤' : '≥';
+  // where dE/dt comes down to 0: at a fixed point that is expected; elsewhere it is a curve a closed orbit might lie in
+  const pts = samplePoints(b, 200).map(([x, y]) => Math.hypot(fx(x, y), gy(x, y))).filter(isFinite).sort((p, q) => p - q);
+  const fs = pts.length ? pts[pts.length >> 1] : 0;
+  const off = sg.touch.filter(p => !(Math.hypot(fx(p.x, p.y), gy(p.x, p.y)) <= 1e-6 * fs || fps.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 1e-3 * span)));
+  if (!off.length && !sg.unsearched) return { ...out, status: 'strict', proof: 'sampled', noClosedOrbits: true, touch: sg.touch,
+    text: `dE/dt ${lt} 0 throughout the window except at fixed points (sampled, with a margin): no closed orbit lies entirely in this window.` };
+  // do orbits through those points lose E? a closed orbit lying in the zero set would keep it
+  const opt = { box: { x0: b.x0 - span, x1: b.x1 + span, y0: b.y0 - span, y1: b.y1 + span }, maxSteps: 400, maxDist: 0.002 * span, tol: 1e-9 * span, stopSpeed: 0, noClose: true };
+  let leaves = true;
+  for (const p of off.slice(0, 20)) {
+    let dist = 0, px = p.x, py = p.y;
+    const pts2 = integrateDP(p.x, p.y, 1, { ...opt, stop: (x, y) => { dist += Math.hypot(x - px, y - py); px = x; py = y; return dist > 0.05 * span; } });
+    const e0 = E(p.x, p.y), e1 = E(pts2[pts2.length - 2], pts2[pts2.length - 1]), [a, c] = gradE(p.x, p.y);
+    if (!(sg.sign * (e1 - e0) > 1e-9 * (Math.abs(e0) + Math.hypot(a, c) * span))) { leaves = false; break; }
+  }
+  const ps = sym ? polySign(sym.json) : null;
+  if (ps && ps.sign === sg.sign) return { ...out, status: 'weak', proof: 'symbolic', noClosedOrbits: true, touch: off, leaves,
+    text: `dE/dt ${le} 0, zero only on ${ps.zero}, which holds no loop: no closed orbit lies entirely in this window.` };
+  return { ...out, status: 'weak', proof: 'sampled', touch: off, leaves,
+    text: `dE/dt ${le} 0 in the window but 0 near ${off.slice(0, 2).map(fmtPt).join(', ')}, away from fixed points. A closed orbit would have to lie where dE/dt = 0; ${leaves ? 'orbits through the points found there do lose E, but that is a sample, not a proof' : 'an orbit through such a point keeps E: a closed orbit is not ruled out'}.` };
 }
 
 // fixed points in the window b, Newton seeded from the crossings of the nullclines sampled on an nx × ny grid
@@ -1115,6 +1640,621 @@ function polarCycleFn(coord) {
     }
     return out;
   };
+}
+
+// ---------- chapter 7: limit cycles on the phase plane, and time series ----------
+// Stable cycles attract long forward integrations; an unstable cycle is a stable one of the reversed field (−f, −g), so
+// the same search runs backwards in time. A semi-stable cycle attracts from one side only and is found by neither as
+// a limit cycle: it comes out 'undecided' or 'neutral' at best. Each cycle found is measured through an exact Poincaré
+// section crossing: period, amplitude, and the multiplier two ways, as the return map's slope and as exp(∮ div f dt).
+
+// one Dormand–Prince 5(4) step of size h along dir·field: [x, y, error estimate]
+function dpStep(x, y, h, dir) {
+  const k1x = dir * fx(x, y), k1y = dir * gy(x, y);
+  const k2x = dir * fx(x + h * k1x / 5, y + h * k1y / 5), k2y = dir * gy(x + h * k1x / 5, y + h * k1y / 5);
+  const x3 = x + h * (3 * k1x + 9 * k2x) / 40, y3 = y + h * (3 * k1y + 9 * k2y) / 40;
+  const k3x = dir * fx(x3, y3), k3y = dir * gy(x3, y3);
+  const x4 = x + h * (44 / 45 * k1x - 56 / 15 * k2x + 32 / 9 * k3x), y4 = y + h * (44 / 45 * k1y - 56 / 15 * k2y + 32 / 9 * k3y);
+  const k4x = dir * fx(x4, y4), k4y = dir * gy(x4, y4);
+  const x5 = x + h * (19372 / 6561 * k1x - 25360 / 2187 * k2x + 64448 / 6561 * k3x - 212 / 729 * k4x);
+  const y5 = y + h * (19372 / 6561 * k1y - 25360 / 2187 * k2y + 64448 / 6561 * k3y - 212 / 729 * k4y);
+  const k5x = dir * fx(x5, y5), k5y = dir * gy(x5, y5);
+  const x6 = x + h * (9017 / 3168 * k1x - 355 / 33 * k2x + 46732 / 5247 * k3x + 49 / 176 * k4x - 5103 / 18656 * k5x);
+  const y6 = y + h * (9017 / 3168 * k1y - 355 / 33 * k2y + 46732 / 5247 * k3y + 49 / 176 * k4y - 5103 / 18656 * k5y);
+  const k6x = dir * fx(x6, y6), k6y = dir * gy(x6, y6);
+  const nx = x + h * (35 / 384 * k1x + 500 / 1113 * k3x + 125 / 192 * k4x - 2187 / 6784 * k5x + 11 / 84 * k6x);
+  const ny = y + h * (35 / 384 * k1y + 500 / 1113 * k3y + 125 / 192 * k4y - 2187 / 6784 * k5y + 11 / 84 * k6y);
+  const k7x = dir * fx(nx, ny), k7y = dir * gy(nx, ny);
+  const ex = h * (71 / 57600 * k1x - 71 / 16695 * k3x + 71 / 1920 * k4x - 17253 / 339200 * k5x + 22 / 525 * k6x - 1 / 40 * k7x);
+  const ey = h * (71 / 57600 * k1y - 71 / 16695 * k3y + 71 / 1920 * k4y - 17253 / 339200 * k5y + 22 / 525 * k6y - 1 / 40 * k7y);
+  return [nx, ny, Math.hypot(ex, ey)];
+}
+
+// Dormand–Prince along dir·field with time stamps (elapsed, ≥ 0). Ends ('end') after maxSteps ('steps'), outside box
+// ('box'), at rest ('rest'), when the step collapses ('stuck'), or ('event') at the first crossing of the section sec
+// { ox, oy, vx, vy, leave, width } in the direction v, after first going `leave` away from (ox, oy) and within `width`
+// of it along the line. The crossing is located inside the step by the Illinois method on the step length, so its time
+// is as good as the integration itself.
+function flow(x, y, dir, opt, sec = null) {
+  const { box, maxSteps, maxDist, tol, span } = opt;
+  const pts = [x, y], ts = [0];
+  let t = 0, h = NaN, left = !sec, sPrev = 0, end = 'steps', hit = null, steps = 0;
+  const sOf = (X, Y) => (X - sec.ox) * sec.vx + (Y - sec.oy) * sec.vy;
+  const locate = (xa, ya, h0, sa, sb) => {
+    let lo = 0, hi = h0, flo = sa, fhi = sb, side = 0, tau = h0, X, Y;
+    [X, Y] = dpStep(xa, ya, h0, dir);
+    for (let it = 0; it < 60 && fhi !== 0; it++) {
+      tau = (lo * fhi - hi * flo) / (fhi - flo);
+      [X, Y] = dpStep(xa, ya, tau, dir);
+      const s = sOf(X, Y);
+      if (s === 0 || hi - lo <= 8 * Number.EPSILON * h0) break;
+      if (s < 0) { lo = tau; flo = s; if (side < 0) fhi /= 2; side = -1; }
+      else { hi = tau; fhi = s; if (side > 0) flo /= 2; side = 1; }
+    }
+    return { x: X, y: Y, tau };
+  };
+  if (sec) sPrev = sOf(x, y);
+  for (let tries = 0; steps < maxSteps; tries++) {
+    if (tries > 3 * maxSteps) { end = 'stuck'; break; }
+    const sp = Math.hypot(fx(x, y), gy(x, y));
+    if (!(sp > 0)) { end = 'rest'; break; }
+    h = Math.min(h > 0 ? h : maxDist / sp, maxDist / sp);
+    const [nx, ny, err] = dpStep(x, y, h, dir);
+    if (!isFinite(err) || !isFinite(nx) || !isFinite(ny)) { h /= 4; if (h * sp < 1e-15 * span) { end = 'stuck'; break; } continue; }
+    if (err <= tol || h * sp < 1e-13 * span) {
+      if (sec) {
+        const s = sOf(nx, ny);
+        if (!left) { if (Math.hypot(nx - sec.ox, ny - sec.oy) > sec.leave) left = true; }
+        else if (sPrev < 0 && s >= 0 && Math.abs((ny - sec.oy) * sec.vx - (nx - sec.ox) * sec.vy) < sec.width) {
+          const L = locate(x, y, h, sPrev, s);
+          hit = { x: L.x, y: L.y, t: t + L.tau };
+          pts.push(L.x, L.y); ts.push(hit.t); steps++; end = 'event';
+          break;
+        }
+        sPrev = s;
+      }
+      x = nx; y = ny; t += h; steps++;
+      pts.push(x, y); ts.push(t);
+      if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) { end = 'box'; break; }
+    }
+    h *= Math.min(5, Math.max(0.2, 0.9 * Math.pow(tol / (err || 1e-300), 0.2)));
+  }
+  return { pts, ts, end, hit, steps };
+}
+
+function distToPolyline(x, y, p) {
+  let best = Infinity;
+  for (let k = 0; k + 3 < p.length; k += 2) {
+    const ax = p[k], ay = p[k + 1], bx = p[k + 2] - ax, by = p[k + 3] - ay, L2 = bx * bx + by * by;
+    const u = L2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by) / L2)) : 0;
+    best = Math.min(best, Math.hypot(x - ax - u * bx, y - ay - u * by));
+  }
+  return best;
+}
+// two closed polylines that trace the same curve (each point of one close to the other)
+function sameLoop(a, c) {
+  if (Math.abs(a.size - c.size) > 0.05 * Math.max(a.size, c.size)) return false;
+  const n = c.pts.length / 2, tol = 0.02 * Math.max(a.size, c.size);
+  for (let k = 0; k < 24; k++) { const i = Math.floor(k * n / 24); if (distToPolyline(c.pts[2 * i], c.pts[2 * i + 1], a.pts) > tol) return false; }
+  return true;
+}
+
+function cycleCtx(b, budget) {
+  const span = Math.max(b.x1 - b.x0, b.y1 - b.y0), sd = symbolicDiv();
+  const div = sd && sd.zero ? () => 0 : sd ? (x, y) => sd.fn(x, y, P) : (x, y) => { const J = jac(x, y); return J[0] + J[3]; };
+  return { b, span, budget, div, box: { x0: b.x0 - span, x1: b.x1 + span, y0: b.y0 - span, y1: b.y1 + span }, maxDist: 0.01 * span, tol: 1e-7 * span, loopSteps: 40000 };
+}
+
+// Run from (sx, sy) along dir·field in chunks of doubling length until the two halves of the last chunk cover the same
+// ranges of x and y (a periodic tail). null if it leaves the box, comes to rest, shrinks onto a point or runs out of
+// budget; { known } if it lands on a cycle in `known`; else { x, y, size } at the end of the tail.
+function settle(sx, sy, dir, ctx, known) {
+  let x = sx, y = sy, used = 0, chunk = 1500;
+  const opt = { box: ctx.box, maxDist: ctx.maxDist, tol: ctx.tol, span: ctx.span };
+  while (used < ctx.budget) {
+    const r = flow(x, y, dir, { ...opt, maxSteps: Math.min(chunk, ctx.budget - used) });
+    used += r.steps;
+    if (r.end !== 'steps') return null;
+    const p = r.pts, n = p.length / 2, half = n >> 1;
+    if (n < 40) return null;
+    const rng = (a, c) => {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (let k = a; k < c; k++) { const X = p[2 * k], Y = p[2 * k + 1]; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+      return [x0, x1, y0, y1];
+    };
+    const A = rng(0, half), B = rng(half, n), size = Math.max(B[1] - B[0], B[3] - B[2]);
+    x = p[2 * n - 2]; y = p[2 * n - 1];
+    if (size < 2e-3 * ctx.span) return null;
+    for (const c of known) if (distToPolyline(x, y, c.pts) < 0.01 * c.size) return { known: c };
+    const tl = 0.02 * size + 1e-4 * ctx.span;
+    if (A.every((a, k) => Math.abs(a - B[k]) < tl)) return { x, y, size };
+    chunk *= 2;
+  }
+  return null;
+}
+
+// extreme of v(t) near sample k: the vertex of the parabola through k − 1, k, k + 1 (samples are a step apart)
+function vertex(ts, vs, k, sgn) {
+  if (k <= 0 || k >= vs.length - 1) return vs[k];
+  const t0 = ts[k - 1], t1 = ts[k], t2 = ts[k + 1], v0 = vs[k - 1], v1 = vs[k], v2 = vs[k + 1];
+  const d1 = (v1 - v0) / (t1 - t0), d2 = (v2 - v1) / (t2 - t1), a = (d2 - d1) / (t2 - t0);
+  if (!(sgn * a < 0)) return v1;
+  const tm = (t0 + t1) / 2 - d1 / (2 * a), b0 = d1 - a * (t0 + t1);   // v = v0 + b0 (t − t0) + a (t² − t0²) form
+  const val = v0 + b0 * (tm - t0) + a * (tm * tm - t0 * t0);
+  return sgn > 0 ? Math.max(v1, val) : Math.min(v1, val);
+}
+
+// Measure the closed orbit through (x, y), a point at the end of a periodic tail found along dir·field. The section is
+// the line through it across the flow; u is the position along that line. P(u) is the return map: its slope by central
+// difference (m1, and one side at a time), its fixed point by chord-Newton, the orbit through that fixed point traced at
+// the base tolerance and 1000 times tighter (the two periods give the error). In the run's own time direction:
+//   attracting  — both one-sided slopes and exp(∮ div dt) below 0.95, and the two multiplier estimates agree;
+//   neutral     — exp(∮ div dt) within 10⁻³ of 1 and both sides return to within 2 %: a centre's family, or a cycle
+//                 too close to non-hyperbolic to tell; never reported as a limit cycle;
+//   undecided   — anything else (near a Hopf point; a semi-stable cycle, whose sides disagree).
+function measureCycle(x, y, dir, ctx, size) {
+  const lopt = { box: ctx.box, maxSteps: ctx.loopSteps, maxDist: Math.min(ctx.maxDist, 0.02 * size), tol: ctx.tol, span: ctx.span };
+  const f0 = dir * fx(x, y), g0 = dir * gy(x, y), sp = Math.hypot(f0, g0);
+  if (!(sp > 0)) return null;
+  const sec = { ox: x, oy: y, vx: f0 / sp, vy: g0 / sp, leave: 0.05 * size, width: 0.3 * size }, nX = -sec.vy, nY = sec.vx;
+  const loop = (u, tight = false) => {
+    const r = flow(x + u * nX, y + u * nY, dir, tight ? { ...lopt, tol: lopt.tol * 1e-3, maxDist: lopt.maxDist / 4, maxSteps: 4 * lopt.maxSteps } : lopt, sec);
+    return r.hit ? { ...r, u: (r.hit.x - x) * nX + (r.hit.y - y) * nY, T: r.hit.t } : null;
+  };
+  const L0 = loop(0);
+  if (!L0) return null;
+  const del = 0.01 * size, Lp = loop(del), Lm = loop(-del);
+  let m1 = NaN, rp = NaN, rm = NaN;
+  if (Lp && Lm) { m1 = (Lp.u - Lm.u) / (2 * del); rp = (Lp.u - L0.u) / del; rm = (L0.u - Lm.u) / del; }
+  let u = 0, Pu = L0.u, best = L0;
+  if (isFinite(m1) && Math.abs(1 - m1) > 1e-3) for (let it = 0; it < 6 && Math.abs(Pu - u) > 1e-12 * ctx.span; it++) {
+    const un = u + Math.max(-3 * del, Math.min(3 * del, (Pu - u) / (1 - m1))), L = loop(un);
+    if (!L || Math.abs(L.u - un) >= Math.abs(Pu - u)) break;
+    u = un; Pu = L.u; best = L;
+  }
+  const tight = loop(u, true);
+  if (!tight) return null;
+  const T = tight.T;
+  // the period's error: the tolerance (two runs), plus how far the start may still be from the cycle times dT/du
+  const dTdu = Lp ? Math.abs(Lp.T - L0.T) / del : 0, Terr = Math.abs(tight.T - best.T) + dTdu * Math.abs(Pu - u);
+  const p = tight.pts, ts = tight.ts, n = ts.length;
+  let I = 0;
+  for (let k = 1, dPrev = ctx.div(p[0], p[1]); k < n; k++) { const d = ctx.div(p[2 * k], p[2 * k + 1]); I += 0.5 * (dPrev + d) * (ts[k] - ts[k - 1]); dPrev = d; }
+  const m2 = Math.exp(dir * I);     // multiplier in the run's time direction
+  // (the slope of an orientation-preserving map is ≥ 0; a strongly attracting cycle's comes out as rounding noise about 0)
+  const agree = Math.abs(m1 - m2) <= 0.05 + 0.3 * Math.max(m1, m2);
+  const attract = rp < 0.95 && rm < 0.95 && m2 < 0.95 && m1 > -0.05 && agree;
+  const neutral = Math.abs(m2 - 1) < 1e-3 && Math.abs(rp - 1) < 0.02 && Math.abs(rm - 1) < 0.02;
+  const stability = attract ? (dir > 0 ? 'stable' : 'unstable') : neutral ? 'neutral' : 'undecided';
+  // forward-time order and numbers
+  const pts = new Float64Array(2 * n), tf = new Float64Array(n);
+  for (let k = 0; k < n; k++) { const i = dir > 0 ? k : n - 1 - k; pts[2 * k] = p[2 * i]; pts[2 * k + 1] = p[2 * i + 1]; tf[k] = dir > 0 ? ts[k] : T - ts[i]; }
+  const ext = coord => {
+    const vs = new Float64Array(n);
+    for (let k = 0; k < n; k++) vs[k] = coord === 'x' ? pts[2 * k] : coord === 'y' ? pts[2 * k + 1] : Math.hypot(pts[2 * k], pts[2 * k + 1]);
+    let iMin = 0, iMax = 0;
+    for (let k = 1; k < n; k++) { if (vs[k] < vs[iMin]) iMin = k; if (vs[k] > vs[iMax]) iMax = k; }
+    return [vertex(tf, vs, iMin, -1), vertex(tf, vs, iMax, 1)];
+  };
+  const X = ext('x'), Y = ext('y'), b = ctx.b;
+  const inside = X[0] >= b.x0 && X[1] <= b.x1 && Y[0] >= b.y0 && Y[1] <= b.y1;
+  const inView = X[1] >= b.x0 && X[0] <= b.x1 && Y[1] >= b.y0 && Y[0] <= b.y1;
+  const why = attract ? '' : neutral ? 'returns to itself: a centre\'s family, or a cycle too close to non-hyperbolic to tell'
+    : !(rp < 1 === rm < 1) ? 'one side approaches and the other leaves: possibly semi-stable'
+    : Math.abs(m2 - 1) < 0.05 || Math.abs(m1 - 1) < 0.05 ? 'multiplier within 5 % of 1: too close to decide (near a Hopf point?)'
+    : !agree ? `the two multiplier estimates disagree (${fmt(m1)} and ${fmt(m2)})`
+    : 'not clearly attracting from both sides';
+  return {
+    pts, t: tf, period: T, periodErr: Terr, x: X, y: Y, r: ext('r'), size: Math.max(X[1] - X[0], Y[1] - Y[0]),
+    stability, multiplier: Math.pow(m2, dir), mapMultiplier: Math.pow(m1, dir), logMultiplier: I,
+    exact: false, found: dir > 0 ? 'forward' : 'backward', inside, inView, note: why,
+    section: { x: x + u * nX, y: y + u * nY, nx: nX, ny: nY },
+  };
+}
+
+// a closed orbit of a reversible system that is its own mirror image cannot attract or repel: it is one of a family
+function selfMirror(c, st) {
+  const maps = [];
+  if (st.revY) maps.push((x, y) => [x, -y]);
+  if (st.revX) maps.push((x, y) => [-x, y]);
+  const n = c.pts.length / 2;
+  return maps.some(R => {
+    for (let k = 0; k < 24; k++) { const i = Math.floor(k * n / 24), [X, Y] = R(c.pts[2 * i], c.pts[2 * i + 1]); if (distToPolyline(X, Y, c.pts) > 0.01 * c.size) return false; }
+    return true;
+  });
+}
+
+// Polar form with ṙ independent of θ: cycles are the circles where ṙ changes sign and θ̇ keeps one sign; stability
+// from the sign change itself; T = ∮ dθ/|θ̇| by the trapezoid rule (spectrally accurate for a smooth periodic integrand),
+// doubled until it settles; multiplier exp(ṙ′(r*)·T). A double root of ṙ (semi-stable) has no sign change: not listed.
+function polarExactCycles(b) {
+  if (!polarCycleFn('r')) return null;
+  const R = model.R, T = model.T, cycles = [];
+  const rmax = Math.max(...[[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]].map(([x, y]) => Math.hypot(x, y))), n = 400;
+  let r0 = rmax * 1e-3, v0 = R(r0, 0, P);
+  for (let k = 1; k <= n; k++) {
+    const r1 = rmax * k / n, v1 = R(r1, 0, P);
+    if (isFinite(v0) && isFinite(v1) && v0 * v1 < 0) {
+      let a = r0, c = r1, fa = v0;
+      for (let it = 0; it < 60; it++) { const m = (a + c) / 2, fm = R(m, 0, P); if (fa * fm <= 0) c = m; else { a = m; fa = fm; } }
+      const rs = (a + c) / 2, stable = v0 > 0;
+      let sg = 0, lo = Infinity, hi = 0, rotates = true;
+      for (let q = 0; q < 1024 && rotates; q++) {
+        const w = T(rs, 2 * Math.PI * q / 1024, P), s = Math.sign(w);
+        if (!s || !isFinite(w) || (sg && s !== sg)) rotates = false;
+        sg = s; lo = Math.min(lo, Math.abs(w)); hi = Math.max(hi, Math.abs(w));
+      }
+      if (rotates && lo > 1e-9 * hi) {
+        const per = N => { let s = 0; for (let q = 0; q < N; q++) s += 1 / Math.abs(T(rs, 2 * Math.PI * q / N, P)); return 2 * Math.PI * s / N; };
+        let N = 64, Tp = per(N), Tn = per(2 * N);
+        while (Math.abs(Tn - Tp) > 1e-12 * Tn && N < 65536) { N *= 2; Tp = Tn; Tn = per(2 * N); }
+        const hh = 1e-6 * rs, slope = (R(rs + hh, 0, P) - R(rs - hh, 0, P)) / (2 * hh);
+        const pts = new Float64Array(2 * 257);
+        for (let q = 0; q <= 256; q++) { const th = sg * 2 * Math.PI * q / 256; pts[2 * q] = rs * Math.cos(th); pts[2 * q + 1] = rs * Math.sin(th); }
+        cycles.push({ pts, period: Tn, periodErr: Math.abs(Tn - Tp), x: [-rs, rs], y: [-rs, rs], r: [rs, rs], radius: rs, size: 2 * rs,
+          stability: stable ? 'stable' : 'unstable', multiplier: Math.exp(slope * Tn), mapMultiplier: Math.exp(slope * Tn), logMultiplier: slope * Tn,
+          exact: true, found: 'roots of ṙ', inside: rs <= Math.min(-b.x0, b.x1, -b.y0, b.y1), inView: true, note: '' });
+      }
+    }
+    r0 = r1; v0 = v1;
+  }
+  return { status: 'exact', cycles, neutral: [],
+    text: 'ṙ does not depend on θ: the cycles are the circles where ṙ changes sign, read exactly. A double root of ṙ (a semi-stable cycle) has no sign change and is not listed.' };
+}
+
+// 3. Limit cycles at the current parameter values, in the window b. fps: the fixed points found (equilibria().fps),
+// st: detectStructure's result. Seeds: a little off each unstable fixed point (forward) and each stable one (backward),
+// points just inside the window's edge and two inside it (both ways), then both sides of every cycle found, run the
+// other way: between two nested cycles of one kind lies one of the other kind, or a fixed point.
+// Returns { status, cycles, neutral, text }:
+//   status 'exact' (polar, ṙ independent of θ) | 'searched' | 'skipped' (Hamiltonian, or E conserved: no limit cycles);
+//   cycles: inner to outer, each { pts (closed polyline x0, y0, x1, y1, … in forward time), t (time of each point),
+//     period, periodErr, x: [min, max], y: [min, max], r: [min, max] (distance from the origin), size,
+//     stability 'stable' | 'unstable' | 'undecided', multiplier (exp ∮ div f dt, forward time), mapMultiplier (slope of
+//     the return map), logMultiplier (∮ div f dt), exact, found ('forward' | 'backward' | 'roots of ṙ'), inside (whole
+//     cycle in the window), inView (some of it), note, section };
+//   neutral: closed orbits that return to themselves (a centre's family, or one we cannot tell from it), not cycles.
+// Semi-stable cycles are not found as such (they attract from one side only); an 'undecided' entry may be one.
+export function limitCycles(b, fps = [], st = {}, { budget = 60000 } = {}) {
+  if (st.hamiltonian) return { status: 'skipped', cycles: [], neutral: [], text: 'div f = 0: the flow keeps areas, so no orbit attracts or repels its neighbours. Closed orbits come in families; none is a limit cycle.' };
+  if (st.E && st.E.conserved) return { status: 'skipped', cycles: [], neutral: [], text: 'E is conserved: closed orbits are level curves of E, which come in families; none is a limit cycle.' };
+  if (model.polar) { const ex = polarExactCycles(b); if (ex) return ex; }
+  const ctx = cycleCtx(b, budget), span = ctx.span, w = b.x1 - b.x0, h = b.y1 - b.y0;
+  let queue = [];
+  for (const p of fps) {
+    if (p.inView === false) continue;
+    if (p.stab === 'unstable') queue.push([p.x + 0.013 * span, p.y + 0.007 * span, 1]);
+    if (p.stab === 'stable') queue.push([p.x + 0.013 * span, p.y + 0.007 * span, -1]);
+  }
+  for (const [u, v] of [[0.02, 0.02], [0.5, 0.02], [0.98, 0.02], [0.98, 0.5], [0.98, 0.98], [0.5, 0.98], [0.02, 0.98], [0.02, 0.5], [0.27, 0.71], [0.79, 0.31]])
+    for (const dir of [1, -1]) queue.push([b.x0 + u * w, b.y0 + v * h, dir]);
+  const cycles = [], neutral = [];
+  for (let round = 0; round < 4 && queue.length; round++) {
+    const next = [];
+    for (const [sx, sy, dir] of queue) {
+      const s = settle(sx, sy, dir, ctx, [...cycles, ...neutral]);
+      if (!s || s.known) continue;
+      const c = measureCycle(s.x, s.y, dir, ctx, s.size);
+      if (!c) continue;
+      if (c.stability !== 'neutral' && selfMirror(c, st)) { c.stability = 'neutral'; c.note = 'its own mirror image under the time-reversal symmetry: one of a family'; }
+      const twin = [...cycles, ...neutral].find(q => sameLoop(q, c));
+      if (twin) {
+        if (twin.stability !== c.stability && twin.stability !== 'neutral') { twin.stability = 'undecided'; twin.note = 'found both forward and backward in time'; }
+        continue;
+      }
+      (c.stability === 'neutral' ? neutral : cycles).push(c);
+      if (c.stability !== 'neutral') for (const sg of [1, -1]) next.push([c.section.x + sg * 0.02 * c.size * c.section.nx, c.section.y + sg * 0.02 * c.size * c.section.ny, -dir]);
+    }
+    queue = next;
+  }
+  cycles.sort((p, q) => p.size - q.size);
+  const n = cycles.length;
+  return { status: 'searched', cycles, neutral,
+    text: `${n ? `${n} cycle${n > 1 ? 's' : ''}` : 'No limit cycle'} found by integrating forward (stable) and backward (unstable) in time. Semi-stable cycles cannot be found this way; a cycle with multiplier near 1 is reported as undecided.` };
+}
+
+// The closed orbit a trajectory from (x, y) settles on, if any: the trajectory is continued from there until its tail
+// is periodic, then measured as in limitCycles (stability 'neutral' for an orbit of a centre's family, which is still a
+// closed orbit with a period). Returns { cycle, settled, distance, text }: settled when (x, y) is within 1 % of the
+// cycle's size from it; cycle null if no periodic tail was reached.
+export function cycleThrough(x, y, b, { budget = 60000 } = {}) {
+  const ctx = cycleCtx(b, budget), s = settle(x, y, 1, ctx, []);
+  if (!s) return { cycle: null, settled: false, distance: NaN, text: 'Does not settle on a closed orbit (it comes to rest, leaves the view, or is still changing).' };
+  const c = measureCycle(s.x, s.y, 1, ctx, s.size);
+  if (!c) return { cycle: null, settled: false, distance: NaN, text: 'No clean return through a section: no period measured.' };
+  const d = distToPolyline(x, y, c.pts) / c.size;
+  return { cycle: c, settled: d < 0.01, distance: d, text: `Period ${fmt(c.period)} ± ${fmt(c.periodErr, c.period)}${d < 0.01 ? '' : ' (of the orbit it is approaching)'}.` };
+}
+
+// 4. A trajectory with its time stamps, for x(t), y(t) panels: forward part (t ≥ 0) and backward part (t ≤ 0, in the
+// order integrated, from 0 down), each { t, x, y } as Float64Arrays, plus r and θ (θ unwrapped, continuous) for a polar
+// model; the same integrator and steps as trajectory(). period: cycleThrough from the end of the forward part (null if
+// opts.period is false). Adaptive steps: t is uneven.
+export function trajectorySeries(x, y, b, px, { maxSteps = 6000, closed = false, symplectic = false, period = true } = {}) {
+  const part = dir => {
+    const times = [], pts = trajectory(x, y, dir, maxSteps, b, px, { closed, symplectic, times });
+    const n = Math.min(pts.length / 2, times.length), out = { t: new Float64Array(n), x: new Float64Array(n), y: new Float64Array(n) };
+    for (let k = 0; k < n; k++) { out.t[k] = dir * times[k]; out.x[k] = pts[2 * k]; out.y[k] = pts[2 * k + 1]; }
+    if (model.polar) {
+      out.r = new Float64Array(n); out.theta = new Float64Array(n);
+      let prev = Math.atan2(y, x), th = prev;
+      for (let k = 0; k < n; k++) {
+        const a = Math.atan2(out.y[k], out.x[k]);
+        let d = a - prev;
+        if (d > Math.PI) d -= 2 * Math.PI; else if (d < -Math.PI) d += 2 * Math.PI;
+        th += k ? d : 0; prev = a;
+        out.r[k] = Math.hypot(out.x[k], out.y[k]); out.theta[k] = th;
+      }
+    }
+    return out;
+  };
+  const fwd = part(1), bwd = part(-1), n = fwd.t.length;
+  return { fwd, bwd, polar: !!model.polar, period: period && n ? cycleThrough(fwd.x[n - 1], fwd.y[n - 1], b) : null };
+}
+
+// ---------- chapter 7: averaging (7.6) and Liénard systems (7.4) ----------
+// Both read a single second-order equation ẍ = F(x, ẋ): typed in that form, or as ẋ = y, ẏ = F(x, y).
+
+const secondOrder = () => !model.polar && model.jsonF === model.vars[1];
+const fieldScale = b => {
+  const s = samplePoints(b, 200).map(([x, y]) => { const J = jac(x, y); return Math.abs(J[0]) + Math.abs(J[1]) + Math.abs(J[2]) + Math.abs(J[3]); }).filter(isFinite).sort((p, q) => p - q);
+  return s.length ? s[s.length >> 1] : 0;
+};
+
+// 5. Averaging for ẍ + ω₀²x + h(x, ẋ) = 0 (Strogatz 7.6). ω₀² = −∂F/∂x at the origin; everything else, h = −(F + ω₀²x),
+// is the perturbation, whatever symbols it is written with. With τ = ω₀t the equation is x'' + x + h̃ = 0,
+// h̃(x, x') = h(x, ω₀x')/ω₀². Strogatz's convention: x = r cos θ, x' = −r sin θ, θ = τ + φ; to first order
+// dr/dτ = ⟨h̃ sin θ⟩ and r dφ/dτ = ⟨h̃ cos θ⟩ (eq. 7.6.53, with his ε folded into h̃), averaged over θ ∈ [0, 2π).
+// Check: van der Pol h̃ = ε(x² − 1)x' gives dr/dτ = εr(4 − r²)/8; Duffing h̃ = εx³ gives r dφ/dτ = 3εr³/8, a frequency
+// that rises with amplitude, as a hardening spring should. In t: ṙ = ω₀⟨h̃ sin θ⟩, frequency ω = ω₀(1 + ⟨h̃ cos θ⟩/r).
+// The prediction is only as good as h̃ is small against the linear terms (size r): eps = max over θ of |h̃|/r.
+// Returns { ok: false, reason ('form' | 'not-centre' | 'not-equilibrium'), text } or { ok: true, omega0, how, eps (max
+// over the radii in view), roots: [{ r (amplitude of x), stable, slope (of ṙ), omega, period, eps }], neutral (ṙ ≡ 0 to
+// first order), curve: { r, dr (= ṙ), dphi (= φ̇), eps } over r ∈ (0, rmax], text }.
+export function averaging(b, { n = 400, N = 256 } = {}) {
+  const v = model.vars, no = (reason, text) => ({ ok: false, reason, text });
+  if (model.polar) return no('form', 'Averaging reads ẍ = F(x, ẋ), typed as such or as ẋ = y, ẏ = F(x, y); the polar form is not read.');
+  if (!secondOrder()) return no('form', `Averaging reads one second-order equation: ẋ must be ${v[1]}, and ${v[1]}̇ = F(${v[0]}, ${v[1]}).`);
+  const F = (x, y) => model.g(x, y, P), span = Math.max(b.x1 - b.x0, b.y1 - b.y0), sc = fieldScale(b);
+  let w2 = NaN, how = 'symbolic';
+  const sym = ceClosed(() => ['D', model.jsonG, v[0]]);
+  if (sym) try { w2 = -closedFn(sym.json)(0, 0, P); } catch { w2 = NaN; }
+  if (!isFinite(w2)) { how = 'finite-differences'; const hh = 1e-6 * span; w2 = -(F(hh, 0) - F(-hh, 0)) / (2 * hh); }
+  const F0 = F(0, 0);
+  if (!isFinite(F0) || Math.abs(F0) > 1e-9 * sc * span) return no('not-equilibrium', `The origin is not an equilibrium (F(0, 0) = ${fmt(F0)}): averaging here expands about x = 0, ẋ = 0.`);
+  if (!(w2 > 1e-9 * sc)) return no('not-centre', !(Math.abs(w2) > 1e-9 * sc)
+    ? 'No linear restoring force at the origin (∂F/∂x = 0): the unperturbed system ẍ + ω₀²x = 0 would need ω₀² > 0.'
+    : `Near the origin ẍ ≈ ${fmt(-w2)}·x: a saddle, not a linear centre, so there is no oscillation to average.`);
+  const w0 = Math.sqrt(w2), ht = (x, xp) => -(F(x, w0 * xp) + w2 * x) / w2;
+  const avg = (r, M = N) => {
+    let s = 0, c = 0, m = 0;
+    for (let k = 0; k < M; k++) {
+      const th = 2 * Math.PI * k / M, sn = Math.sin(th), cs = Math.cos(th), hv = ht(r * cs, -r * sn);
+      s += hv * sn; c += hv * cs; m = Math.max(m, Math.abs(hv));
+    }
+    return { dr: w0 * s / M, dphi: w0 * c / M / r, eps: m / r, size: w0 * m };
+  };
+  const rmax = Math.max(...[[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]].map(([x, y]) => Math.hypot(x, y / w0)));
+  const curve = { r: new Float64Array(n), dr: new Float64Array(n), dphi: new Float64Array(n), eps: new Float64Array(n) };
+  let eps = 0, nonzero = false;
+  const zeroAt = a => Math.abs(a.dr) <= 1e-12 * a.size;
+  for (let k = 0; k < n; k++) {
+    const r = rmax * (k + 1) / n, a = avg(r);
+    curve.r[k] = r; curve.dr[k] = a.dr; curve.dphi[k] = a.dphi; curve.eps[k] = a.eps;
+    if (isFinite(a.eps)) eps = Math.max(eps, a.eps);
+    if (!zeroAt(a)) nonzero = true;
+  }
+  const roots = [];
+  if (nonzero) for (let k = 0; k + 1 < n; k++) {
+    const d0 = curve.dr[k], d1 = curve.dr[k + 1];
+    if (!(isFinite(d0) && isFinite(d1) && d0 * d1 < 0)) continue;
+    let a = curve.r[k], c = curve.r[k + 1], fa = d0;
+    for (let it = 0; it < 60; it++) { const m = (a + c) / 2, fm = avg(m).dr; if (fa * fm <= 0) c = m; else { a = m; fa = fm; } }
+    const r = (a + c) / 2, at = avg(r, 2 * N), hh = 1e-5 * r, slope = (avg(r + hh).dr - avg(r - hh).dr) / (2 * hh), omega = w0 + at.dphi;
+    roots.push({ r, stable: d0 > 0, slope, omega, period: 2 * Math.PI / omega, eps: at.eps });
+  }
+  const size = eps < 0.1 ? 'small' : eps < 0.5 ? 'moderate' : 'not small';
+  return { ok: true, omega0: w0, how, eps, roots, neutral: !nonzero, curve,
+    text: `Unperturbed: ẍ + ω₀²x = 0 with ω₀ = ${fmt(w0)}. First-order averaging predicts ${!nonzero ? 'ṙ ≡ 0: the amplitude is neutral at this order' : roots.length ? roots.map(q => `a ${q.stable ? 'stable' : 'unstable'} cycle of amplitude ${fmt(q.r)} and frequency ${fmt(q.omega)} (perturbation ${fmt(q.eps)} of the linear terms there)`).join('; ') : 'no cycle in view'}. The perturbation is ${size} over the view (up to ${fmt(eps)} of the linear terms); the prediction is only as good as that is small.` };
+}
+
+// polynomials in one variable as ascending coefficient arrays
+const pEval = (c, x) => c.reduceRight((s, a) => s * x + a, 0);
+const pDer = c => c.slice(1).map((a, k) => a * (k + 1));
+const pInt = c => [0, ...c.map((a, k) => a / (k + 1))];
+const pTrim = c => {
+  const s = Math.max(0, ...c.map(Math.abs)), out = c.map(a => Math.abs(a) <= 1e-13 * s ? 0 : a);
+  while (out.length && out[out.length - 1] === 0) out.pop();
+  return out;
+};
+// coefficients of c(m + t) in t (repeated synthetic division)
+function pShift(c, m) {
+  const a = c.slice();
+  for (let i = 0; i < a.length; i++) for (let k = a.length - 2; k >= i; k--) a[k] += m * a[k + 1];
+  return a;
+}
+// past this bound no real root (Cauchy): the sign is the leading coefficient's
+const pBound = c => 1 + Math.max(0, ...c.slice(0, -1).map(a => Math.abs(a / c[c.length - 1])));
+// Is c > 0 on [lo, hi]? A polynomial's Taylor expansion is exact, so c(x) ≥ c(m) − Σ |c⁽ᵏ⁾(m)/k!| rᵏ on [m − r, m + r]:
+// halve until that bound is positive everywhere ({ ok: true }), or a point where c ≤ 0 shows ({ ok: false, x }), or
+// it cannot be decided ({ ok: null, x }: c is 0 to rounding there).
+function pPositive(c, lo, hi) {
+  const stack = [[lo, hi]], R = Math.max(Math.abs(lo), Math.abs(hi));
+  const noise = 1e-12 * c.reduce((s, a, k) => s + Math.abs(a) * Math.pow(R, k), 0);
+  for (let budget = 20000; stack.length; budget--) {
+    const [a, d] = stack.pop(), m = (a + d) / 2, r = (d - a) / 2;
+    if (budget < 0) return { ok: null, x: m };
+    const s = pShift(c, m);
+    let bound = 0;
+    for (let k = 1; k < s.length; k++) bound += Math.abs(s[k]) * Math.pow(r, k);
+    if (s[0] - bound > noise) continue;
+    if (s[0] < -noise) return { ok: false, x: m };
+    if (s[0] <= noise || r < 1e-12 * (Math.abs(m) + R)) return { ok: null, x: m };
+    stack.push([a, m], [m, d]);
+  }
+  return { ok: true };
+}
+
+// substitute a number for a symbol in MathJSON
+const subst = (e, name, val) => e === name ? val : Array.isArray(e) ? e.map((a, i) => i === 0 && typeof a === 'string' && a !== name ? a : subst(a, name, val)) : e;
+
+// 6. Liénard systems (Strogatz 7.4): ẍ + f(x)ẋ + g(x) = 0, i.e. F(x, ẋ) = −f(x)ẋ − g(x), affine in ẋ with a slope
+// that depends on x alone. Liénard's theorem: if f, g are C¹ for all x, g is odd, g(x) > 0 for x > 0, f is even, and
+// F(x) = ∫₀ˣ f has exactly one positive zero a, is negative on (0, a), positive and nondecreasing for x > a, and F → ∞
+// as x → ∞, then there is a unique limit cycle, stable, surrounding the origin.
+// Each condition gets a status: 'proven' (for every x, at these parameter values: symbolically, or for a polynomial
+// from exact bounds, Taylor's theorem and the leading term), 'sampled' (holds at the samples of [0, X], X the window's
+// reach in x), 'fails' (at: where), 'unknown'. "For all x" and "F → ∞" are never claimed from samples.
+// Returns { ok: false, reason ('form' | 'not-lienard'), text } or { ok: true, f, g, F (functions of x), poly: { f, g }
+// (coefficient arrays or null), X, conditions: [{ key, label, status, at, note }], status ('theorem' | 'range' |
+// 'fails' | 'unknown'), plane: { toW(x, v) = v + F(x), field(x, w) = [w − F(x), −g(x)] }, text }.
+export function lienard(b) {
+  const v = model.vars, no = (reason, text) => ({ ok: false, reason, text });
+  if (!secondOrder()) return no('form', `Liénard's theorem reads ẍ = F(x, ẋ), typed as such or as ẋ = ${v[1]}, ${v[1]}̇ = F; ${model.polar ? 'the polar form is not read' : `here ẋ is not ${v[1]}`}.`);
+  const X = Math.max(Math.abs(b.x0), Math.abs(b.x1)), Fm = (x, y) => model.g(x, y, P);
+  let fc = null, gc = null, fN, gN, fJ = null, gJ = null;
+  // a polynomial F: read f and g off its terms
+  try {
+    const poly = collect(polyOf(model.jsonG, v)), F1 = [], G0 = [];
+    let ok = true;
+    for (const m of poly) {
+      const c = m.n * Object.entries(m.f).reduce((acc, [k, p]) => acc * Math.pow(factorVal(k), p), 1);
+      if (!isFinite(c)) { ok = false; break; }
+      if (m.b === 0) G0[m.a] = (G0[m.a] || 0) - c;
+      else if (m.b === 1) F1[m.a] = (F1[m.a] || 0) - c;
+      else if (c !== 0) return no('not-lienard', `F has a ${v[1]}^${m.b} term: it is not of the form −f(${v[0]})${v[1]} − g(${v[0]}).`);
+    }
+    if (ok) { fc = pTrim(Array.from(F1, a => a || 0)); gc = pTrim(Array.from(G0, a => a || 0)); }
+  } catch (e) { if (!(e instanceof NotPoly)) throw e; }
+  if (fc) { fN = x => pEval(fc, x); gN = x => pEval(gc, x); }
+  else {
+    fJ = ceClosed(() => ['Negate', ['D', model.jsonG, v[1]]]);
+    if (fJ && hasVar(fJ.json, [v[1]])) return no('not-lienard', `∂F/∂${v[1]} depends on ${v[1]}: F is not affine in ẋ, so this is not ẍ + f(x)ẋ + g(x) = 0.`);
+    gJ = ceClosed(() => ['Negate', subst(model.jsonG, v[1], 0)]);
+    try { const f0 = closedFn(fJ.json), g0 = closedFn(gJ.json); fN = x => f0(x, 0, P); gN = x => g0(x, 0, P); }
+    catch {
+      // no closed forms: affine in ẋ by samples only
+      for (const [x, y] of samplePoints(b, 200)) {
+        const a = Fm(x, y), a0 = Fm(x, 0), a1 = Fm(x, 1);
+        if (isFinite(a) && Math.abs(a - a0 - y * (a1 - a0)) > 1e-9 * (Math.abs(a) + Math.abs(a0) + Math.abs(y * (a1 - a0)))) return no('not-lienard', 'F is not affine in ẋ.');
+      }
+      fN = x => Fm(x, 0) - Fm(x, 1); gN = x => -Fm(x, 0);
+    }
+  }
+  // F(x) = ∫₀ˣ f: exact for a polynomial, else Gauss–Legendre panels
+  const Fc = fc ? pInt(fc) : null;
+  const GL = [[-0.9061798459386640, 0.2369268850561891], [-0.5384693101056831, 0.4786286704993665], [0, 0.5688888888888889], [0.5384693101056831, 0.4786286704993665], [0.9061798459386640, 0.2369268850561891]];
+  const FN = Fc ? x => pEval(Fc, x) : x => {
+    const k = Math.max(1, Math.ceil(64 * Math.abs(x) / (X || 1))), hh = x / k;
+    let s = 0;
+    for (let i = 0; i < k; i++) { const m = (i + 0.5) * hh; for (const [t, wt] of GL) s += wt * fN(m + t * hh / 2); }
+    return s * hh / 2;
+  };
+  const xs = Array.from({ length: 801 }, (_, k) => X * k / 800);
+  const cond = [];
+  const put = (key, label, status, at = null, note = '') => cond.push({ key, label, status, at, note });
+  const sampledSym = (key, label, test, closed) => {   // odd/even: closed form first, else samples of [0, X]
+    if (closed) { put(key, label, 'proven', null, 'identically'); return; }
+    let worst = null;
+    for (const x of xs.slice(1)) { const [p, q, s] = test(x); if (isFinite(p) && Math.abs(p) > 1e-9 * s) { worst = x; break; } }
+    put(key, label, worst === null ? 'sampled' : 'fails', worst);
+  };
+  // C¹ for all x
+  const ent = e => !!e && entire(e, v);
+  if (fc || (ent(fJ?.json) && ent(gJ?.json))) put('smooth', 'f, g continuously differentiable', 'proven');
+  else {
+    let bad = null;
+    for (const [name, fn] of [['f', fN], ['g', gN]]) for (let k = 0; k < 400 && !bad; k++) {
+      const a = -X + 2 * X * k / 400, c = a + 2 * X / 400, s = edgeSingular((x, _y) => fn(x), a, 0, c, 0, fn(a), fn(c));
+      if (s || !isFinite(fn(a))) bad = s ? s.x : a;
+    }
+    put('smooth', 'f, g continuously differentiable', bad === null ? 'sampled' : 'fails', bad);
+  }
+  // g odd, f even
+  if (gc) { const bad = gc.some((a, k) => k % 2 === 0 && a !== 0); put('gOdd', 'g odd', bad ? 'fails' : 'proven', bad ? 1 : null, bad ? 'g has even powers' : ''); }
+  else sampledSym('gOdd', 'g odd', x => [gN(x) + gN(-x), 0, Math.abs(gN(x)) + Math.abs(gN(-x)) + 1e-300], ceClosed(() => ['Add', gJ.json, subst(gJ.json, v[0], ['Negate', v[0]])])?.zero);
+  if (fc) { const bad = fc.some((a, k) => k % 2 === 1 && a !== 0); put('fEven', 'f even', bad ? 'fails' : 'proven', bad ? 1 : null, bad ? 'f has odd powers' : ''); }
+  else sampledSym('fEven', 'f even', x => [fN(x) - fN(-x), 0, Math.abs(fN(x)) + Math.abs(fN(-x)) + 1e-300], ceClosed(() => ['Subtract', fJ.json, subst(fJ.json, v[0], ['Negate', v[0]])])?.zero);
+  // g(x) > 0 for x > 0
+  if (gc) {
+    if (!gc.length) put('gPos', 'g(x) > 0 for x > 0', 'fails', 1, 'g ≡ 0');
+    else {
+      const k0 = gc.findIndex(a => a !== 0), q = gc.slice(k0), lead = q[q.length - 1];
+      if (q[0] < 0) put('gPos', 'g(x) > 0 for x > 0', 'fails', null, 'g < 0 just right of 0');
+      else if (lead < 0) put('gPos', 'g(x) > 0 for x > 0', 'fails', pBound(q), 'g < 0 for large x');
+      else { const r = pPositive(q, 0, pBound(q)); put('gPos', 'g(x) > 0 for x > 0', r.ok ? 'proven' : r.ok === false ? 'fails' : 'unknown', r.x ?? null); }
+    }
+  } else {
+    let bad = null;
+    for (const x of xs.slice(1)) if (!(gN(x) > 0)) { bad = x; break; }
+    put('gPos', 'g(x) > 0 for x > 0', bad === null ? 'sampled' : 'fails', bad);
+  }
+  // F: one positive zero a, F < 0 on (0, a), F > 0 and nondecreasing beyond, F → ∞
+  const L = { zero: 'F has exactly one positive zero a', neg: 'F < 0 on (0, a)', pos: 'F > 0 and nondecreasing for x > a', inf: 'F → ∞ as x → ∞' };
+  let a = null;
+  if (Fc) {
+    const Ft = pTrim(Fc);
+    if (!Ft.length) { for (const k of ['zero', 'neg', 'pos', 'inf']) put('F' + k, L[k], 'fails', null, 'F ≡ 0'); }
+    else {
+      const k0 = Ft.findIndex(c => c !== 0), q = Ft.slice(k0), B = pBound(q), lead = q[q.length - 1];
+      // sign changes of q on (0, B], each pinned down by bisection
+      const zs = [], M = 4000;
+      let x0 = 0, s0 = Math.sign(q[0]);
+      for (let k = 1; k <= M; k++) {
+        const x1 = B * k / M, s1 = Math.sign(pEval(q, x1));
+        if (s1 && s0 && s1 !== s0) { let lo = x0, hi = x1; for (let it = 0; it < 80; it++) { const m = (lo + hi) / 2; if (Math.sign(pEval(q, m)) === s0) lo = m; else hi = m; } zs.push((lo + hi) / 2); }
+        if (s1) { s0 = s1; x0 = x1; }
+      }
+      put('Finf', L.inf, lead > 0 ? 'proven' : 'fails', null, lead > 0 ? 'leading term positive' : 'leading term negative');
+      if (!zs.length) {
+        const s = Math.sign(q[0]), r = pPositive(q.map(c => s * c), 0, B);
+        put('Fzero', L.zero, r.ok ? 'fails' : 'unknown', null, r.ok ? `F ${s > 0 ? '>' : '<'} 0 for every x > 0` : 'could not be decided');
+        put('Fneg', L.neg, 'unknown', null, 'no zero a'); put('Fpos', L.pos, 'unknown', null, 'no zero a');
+      } else {
+        a = zs[0];
+        const eta = 1e-6 * a, s = Math.sign(q[0]);
+        const before = pPositive(q.map(c => s * c), 0, a - eta);
+        const after = zs.length === 1 ? pPositive(q.map(c => s * c * -1), a + eta, Math.max(B, a + 2 * eta)) : { ok: false, x: zs[1] };
+        const dq = pDer(q), mono = pPositive(dq.map(c => Math.sign(pEval(dq, a)) * c), a - eta, a + eta);
+        const one = before.ok && after.ok && mono.ok;
+        put('Fzero', L.zero, zs.length > 1 ? 'fails' : one ? 'proven' : 'unknown', zs.length > 1 ? zs[1] : a, zs.length > 1 ? `zeros at ${zs.slice(0, 3).map(z => fmt(z)).join(', ')}` : `a = ${fmt(a)}`);
+        put('Fneg', L.neg, s > 0 ? 'fails' : before.ok ? 'proven' : before.ok === false ? 'fails' : 'unknown', s > 0 ? a / 2 : before.x ?? null);
+        // nondecreasing beyond a: f ≥ 0 there (certified f > 0; f only touching 0 cannot be certified this way)
+        const fr = fc.length ? (fc[fc.length - 1] > 0 ? pPositive(fc, a, Math.max(pBound(fc), a + 1)) : { ok: false, x: Math.max(pBound(fc), a + 1) }) : { ok: false, x: a };
+        let st = 'unknown', at = null;
+        if (zs.length > 1 || after.ok === false) { st = 'fails'; at = after.x ?? zs[1]; }
+        else if (fr.ok === false) { st = 'fails'; at = fr.x; }
+        else if (after.ok && fr.ok) st = 'proven';
+        put('Fpos', L.pos, st, at);
+      }
+    }
+  } else {
+    const Fs = xs.map(FN), zs = [];
+    for (let k = 1; k < xs.length; k++) if (Fs[k - 1] !== 0 && Math.sign(Fs[k]) !== Math.sign(Fs[k - 1]) && Fs[k] !== 0) zs.push(xs[k]);
+    else if (Fs[k] === 0 && k > 0 && k < xs.length - 1) zs.push(xs[k]);
+    put('Finf', L.inf, 'unknown', null, 'cannot be established by sampling');
+    if (zs.length !== 1) {
+      put('Fzero', L.zero, zs.length ? 'fails' : 'unknown', zs[1] ?? null, zs.length ? `zeros near ${zs.slice(0, 3).map(z => fmt(z)).join(', ')}` : `no zero in (0, ${fmt(X)}]`);
+      put('Fneg', L.neg, 'unknown'); put('Fpos', L.pos, 'unknown');
+    } else {
+      a = zs[0];
+      put('Fzero', L.zero, 'sampled', a, `a ≈ ${fmt(a)}`);
+      const negOk = xs.every((x, k) => x === 0 || x >= a || Fs[k] < 0);
+      put('Fneg', L.neg, negOk ? 'sampled' : 'fails', negOk ? null : xs.find((x, k) => x > 0 && x < a && !(Fs[k] < 0)));
+      let bad = null;
+      for (let k = 1; k < xs.length; k++) if (xs[k] > a && xs[k - 1] >= a && (!(Fs[k] > 0) || Fs[k] < Fs[k - 1] - 1e-12 * Math.abs(Fs[k]))) { bad = xs[k]; break; }
+      put('Fpos', L.pos, bad === null ? 'sampled' : 'fails', bad);
+    }
+  }
+  const sts = cond.map(c => c.status);
+  const status = sts.every(s => s === 'proven') ? 'theorem' : sts.includes('fails') ? 'fails' : sts.every(s => s === 'proven' || s === 'sampled' || s === 'unknown') && cond.filter(c => c.status === 'unknown').every(c => c.key === 'Finf') ? 'range' : 'unknown';
+  const failed = cond.filter(c => c.status === 'fails').map(c => c.label + (c.at !== null ? ` (at x ≈ ${fmt(c.at)})` : ''));
+  const text = status === 'theorem' ? `Liénard's theorem applies: exactly one limit cycle, stable, surrounding the origin${a ? ` (F changes sign at a = ${fmt(a)})` : ''}.`
+    : status === 'fails' ? `Liénard's theorem does not apply: ${failed.join('; ')}.`
+    : status === 'range' ? `The conditions hold on [0, ${fmt(X)}] by sampling; "for all x" and F → ∞ cannot be established that way, so the theorem's conclusion is not claimed.`
+    : 'Not all conditions could be decided: no conclusion.';
+  return { ok: true, f: fN, g: gN, F: FN, poly: { f: fc, g: gc }, X, conditions: cond, status, a,
+    plane: { toW: (x, y) => y + FN(x), field: (x, w) => [w - FN(x), -gN(x)] }, text };
 }
 
 function linkBranches(d, coord) {
