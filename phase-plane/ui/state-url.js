@@ -25,7 +25,9 @@ export const PRESETS = [
   { name: '7.2.2 Dulac, B = 1/(xy) (competition)', f: 'x(2-x-y)', g: 'y(4x-x^2-3)', B: '\\frac{1}{xy}', view: [1.6, 1.4], r: 0.95 },
   { name: '7.2.3 Dulac, B = e^(−2x)', f: 'y', g: '-x-y+x^2+y^2', B: 'e^{-2x}', view: [0.4, 0], r: 1.6 },
   { name: '8.2 Subcritical Hopf: stable and unstable cycle', f: 'x\\left(\\mu+x^2+y^2-\\left(x^2+y^2\\right)^2\\right)-y', g: 'y\\left(\\mu+x^2+y^2-\\left(x^2+y^2\\right)^2\\right)+x', params: { mu: [-0.1, -0.3, 0.1] }, r: 1.3, bif: 'mu' },
-  { name: '7.5 Van der Pol, relaxation (Liénard plane)', f: '\\mu\\left(y-\\frac{x^3}{3}+x\\right)', g: '-\\frac{x}{\\mu}', params: { mu: [5, 0.1, 10] }, r: 2.6 },
+  { name: '7.5 Relaxation oscillation: van der Pol μ = 10', f: '\\mu(y-\\frac{1}{3}x^3+x)', g: '-\\frac{x}{\\mu}', params: { mu: [10, 0.5, 20] }, r: 2.6, tab: 'ts', seeds: [[0.5, 0.2]], tv: [-10, 90] },
+  { name: '7.6 Averaging: van der Pol ε = 0.1', so: true, g: '-x-\\epsilon(x^2-1)y', params: { epsilon: [0.1, 0, 5] }, r: 3, tab: 'av' },
+  { name: '7.6 Averaging: Duffing', so: true, g: '-x-\\epsilon x^3', params: { epsilon: [0.1, 0, 1] }, r: 3, tab: 'av' },
 ];
 
 const r6 = v => +v.toPrecision(6);

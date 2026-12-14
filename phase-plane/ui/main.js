@@ -18,11 +18,13 @@ import LAYERS from './layers.js';
 import trajectoryTool from './tools/trajectory.js';
 import regionTool from './tools/region.js';
 import bifurcationTab from './tabs/bifurcation.js';
+import seriesTab from './tabs/series.js';
+import averagingTab from './tabs/averaging.js';
 
 // ---------- registration: a new tool, tab or layer is one import and one entry here ----------
 
 const TOOLS = [trajectoryTool, regionTool];   // the first is the default, and Esc returns to it
-const TABS = [bifurcationTab];
+const TABS = [bifurcationTab, seriesTab, averagingTab];
 // LAYERS (ui/layers.js) is in drawing order; push a new layer there or here
 
 MathfieldElement.fontsDirectory = 'https://cdn.jsdelivr.net/npm/mathlive@0.111.1/fonts/';
@@ -349,6 +351,7 @@ function draw() {
     for (const o of an.user) { drawPath(ctx, app, o.f, 1, C.traj, 1.8, 1); drawPath(ctx, app, o.b, -1, C.traj, 1.8, 0.55); }
     for (const p of an.fps) drawFP(ctx, ...toS(p.x, p.y), p, C, 6);
     for (const t of TOOLS) t.draw?.(ctx, app, C);
+    for (const t of TABS) t.draw?.(ctx, app, C);   // a tab's marks on the plane (it draws only while shown)
   }
   drawTD(C);
   toolbar.renderCards();
