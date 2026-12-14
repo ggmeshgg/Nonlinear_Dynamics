@@ -230,11 +230,15 @@ export function mountClosedOrbits(app) {
   app.canvas.addEventListener('pointerleave', () => setHover(-1));
 
   // a B typed where there was none turns the D layer on; so does an example that has a B
-  let hadB = !!state.B.trim();
-  const dLayerOn = () => { const l = app.layers.find(l => l.id === 'dulac'); if (l && !l.enabled) app.toggleLayer('dulac'); };
-  $('mB').addEventListener('input', () => { const has = !!state.B.trim(); if (has && !hadB) dLayerOn(); hadB = has; });
+  // A layer turned on this way goes off again when the B goes.
+  let hadB = !!state.B.trim(), autoD = false;
+  const dLayer = () => app.layers.find(l => l.id === 'dulac');
+  const dLayerOn = () => { const l = dLayer(); if (l && !l.enabled) { app.toggleLayer('dulac'); autoD = true; } };
+  const dLayerOff = () => { const l = dLayer(); if (autoD && l?.enabled) app.toggleLayer('dulac'); autoD = false; };
+  const seeB = () => { const has = !!state.B.trim(); if (has && !hadB) dLayerOn(); else if (!has && hadB) dLayerOff(); hadB = has; };
+  $('mB').addEventListener('input', seeB);
   // (this listener is added before main.js's, which loads the example: look once that is done)
-  $('preset').addEventListener('change', () => setTimeout(() => { hadB = !!state.B.trim(); if (hadB) dLayerOn(); }));
+  $('preset').addEventListener('change', () => setTimeout(() => { const has = !!state.B.trim(); if (has) dLayerOn(); else dLayerOff(); hadB = has; }));
 
   // ---------- the sidebar section ----------
 
