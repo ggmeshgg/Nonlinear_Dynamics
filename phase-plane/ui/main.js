@@ -16,7 +16,7 @@ import { mountDock } from './dock.js';
 import { mountToolbar, mountLayers, closePopovers } from './toolbar.js';
 import LAYERS from './layers.js';
 import trajectoryTool from './tools/trajectory.js';
-import regionTool from './tools/region.js';
+import regionTool, { fitAction } from './tools/region.js';
 import bifurcationTab from './tabs/bifurcation.js';
 import seriesTab from './tabs/series.js';
 import averagingTab from './tabs/averaging.js';
@@ -24,6 +24,7 @@ import averagingTab from './tabs/averaging.js';
 // ---------- registration: a new tool, tab or layer is one import and one entry here ----------
 
 const TOOLS = [trajectoryTool, regionTool];   // the first is the default, and Esc returns to it
+const ACTIONS = [fitAction];                    // one press each, next to the tools
 const TABS = [bifurcationTab, seriesTab, averagingTab];
 // LAYERS (ui/layers.js) is in drawing order; push a new layer there or here
 
@@ -76,7 +77,7 @@ const app = {
   toS, toW, bounds, radius, setRadius,
   integrate, conservative, fpAt,
   requestDraw, saveURL, toast, setParam,
-  tools: TOOLS, tabs: TABS, layers: LAYERS,
+  tools: TOOLS, actions: ACTIONS, tabs: TABS, layers: LAYERS,
   get tool() { return tool; }, setTool, toggleLayer,
   dock: null,
   dockChanged() { toolbar.refresh(); requestDraw(true); },
@@ -481,12 +482,13 @@ document.addEventListener('keydown', e => {
   if (e.target.closest?.('math-field, input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
   if (TOOLS.some(t => t.keydown?.(e, app))) { e.preventDefault(); return; }   // a tool's own keys (Region: P, H, Enter, …)
   const k = e.key.toLowerCase();
-  const t = TOOLS.find(t => t.key === k), tab = TABS.find(t => t.key === k), layer = LAYERS.find(l => l.key === k);
+  const t = TOOLS.find(t => t.key === k), tab = TABS.find(t => t.key === k), layer = LAYERS.find(l => l.key === k), act = ACTIONS.find(a => a.key === k);
   if (e.key === 'Escape') { if (!closePopovers()) setTool(TOOLS[0].id); }
   else if (k === 'f') fit();
   else if (k === 'c') { state.seeds = []; requestDraw(true); }
   else if (k === 'z') { state.seeds.pop(); requestDraw(true); }
   else if (t) setTool(t === tool ? TOOLS[0].id : t.id);   // a tool's key toggles it
+  else if (act) act.run(app);
   else if (tab) app.dock.toggle(tab.id);
   else if (layer) toggleLayer(layer.id);
   else return;
@@ -524,7 +526,9 @@ $('share').addEventListener('click', async () => {
     catch { toast('Copy the address bar to share'); }
   }, 300);
 });
-function toast(t) { const el = $('toast'); el.textContent = t; el.style.opacity = 1; setTimeout(() => el.style.opacity = 0, 1600); }
+let toastTimer = 0;
+// ms: how long it stays (a sentence to read needs longer); a new toast replaces the one showing
+function toast(t, ms = 1600) { const el = $('toast'); el.textContent = t; el.style.opacity = 1; clearTimeout(toastTimer); toastTimer = setTimeout(() => el.style.opacity = 0, ms); }
 
 // ---------- boot ----------
 

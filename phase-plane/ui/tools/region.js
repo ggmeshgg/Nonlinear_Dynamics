@@ -6,7 +6,7 @@
 // Drawing is in region-draw.js, the card in region-card.js. Shapes live in S and survive a change of the system.
 import {
   circleIndex, enclosedIndex, fpIndex, makeRegion, curveIndex, boundaryFlow, analyzeRegion, regionFixedPoints,
-  pointInRegion, nearestOnBoundary, snapCandidates, holeAround, fmt,
+  pointInRegion, nearestOnBoundary, snapCandidates, holeAround, fitRegionSteps, fmt,
 } from '../../core.js';
 import { drawRegion } from './region-draw.js';
 import { mountCard } from './region-card.js';
@@ -399,6 +399,63 @@ Object.assign(tool, {
   },
 });
 const card = mountCard(tool, S, edit, fullFor);
+
+// ---------- the wand ----------
+// One press: core's fitRegionSteps looks in the window for a circle or a polygon the flow crosses one way only, round a
+// node or a spiral (convex first; then any polygon, started from the loop a trajectory settles on), with a hole round that point, and what it finds replaces the region. If the window holds none, or
+// only one crossed at less than 0.05 (3°), a window 2.5 and then 6 times as large is searched, and the view zooms out to show what was found there. It is drawn and judged like any region
+// drawn by hand: the card's verdict is analyzeRegion's. The search runs a polygon size at a time, between frames.
+
+let fitJob = null;   // { key } while a search is running
+export const fitAction = {
+  id: 'fit-region',
+  key: 'w',
+  label: 'Trap',
+  title: 'Find a trapping region (W): searches this window, then a larger one, for a circle or a polygon the flow crosses one way only, with a hole round the fixed point inside; the Region card then checks it as it checks one drawn by hand',
+  help: 'find a trapping region: a circle, or the polygon of fewest vertices, that the flow crosses one way only',
+  icon: '<svg viewBox="0 0 20 20"><path d="M3.5 16.5 12 8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M14.5 2.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9zM6 3l.5 1.2 1.2.5-1.2.5L6 6.4l-.5-1.2-1.2-.5 1.2-.5zM16 11.5l.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5z" fill="currentColor"/></svg>',
+  busy: () => !!fitJob,
+  run(app) {
+    if (fitJob) return;
+    if (!app.model) { app.toast('Nothing to fit: the equations do not parse'); return; }
+    // the window less a margin, then larger ones about the same centre
+    const b = app.bounds(), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, hw = 0.46 * (b.x1 - b.x0), hh = 0.46 * (b.y1 - b.y0);
+    const ZOOMS = [1, 2.5, 6], search = z => fitRegionSteps({ box: { x0: cx - z * hw, x1: cx + z * hw, y0: cy - z * hh, y1: cy + z * hh }, st: app.an || {}, fps: app.an ? app.an.fps : [] });
+    const job = fitJob = { key: sysKey(app) };
+    let zi = 0, steps = search(ZOOMS[0]), thin = null;   // thin: a region crossed at less than 0.05, kept while a larger window is tried
+    const end = text => { fitJob = null; app.toolbarChanged?.(); app.toast(text, 7000); };
+    app.toolbarChanged?.();
+    app.toast('Looking for a trapping region…', 60000);
+    const next = () => {
+      if (fitJob !== job) return;
+      // the search reads the field core holds: a change of the system under it ends it
+      if (sysKey(app) !== job.key) return end('The system changed: the search was stopped');
+      let s;
+      try { s = steps.next(); } catch (e) { console.error(e); return end('The search failed: ' + e.message); }
+      if (!s.done) { app.toast(`Looking for a trapping region… ${s.value.n ? `${s.value.n} vertices${s.value.symmetric ? ', symmetric' : ''}${s.value.free ? ', not convex' : ''}` : 'circles'}${zi ? `, window × ${ZOOMS[zi]}` : ''}`, 60000); setTimeout(next, 0); return; }
+      let r = s.value;
+      if (r.ok && r.margin < 0.05 && !thin) thin = { r, zi };
+      if (!(r.ok && r.margin >= 0.05) && zi + 1 < ZOOMS.length) { steps = search(ZOOMS[++zi]); setTimeout(next, 0); return; }
+      if (!(r.ok && r.margin >= 0.05) && thin) ({ r, zi } = thin);
+      if (!r.ok) return end(r.why.replace('in the window', `in the window or one ${ZOOMS[ZOOMS.length - 1]} times as large`));
+      S.outer = r.outer; S.hole = r.hole;
+      S.draft = null; S.holeMode = false; S.sel = null; S.pin = S.hl = null;
+      tool.shape = r.outer.type;
+      if (app.tool !== tool) app.setTool(tool.id);
+      if (zi) {
+        // found outside the window: show all of it
+        const o = r.outer, xs = o.pts ? o.pts.map(q => q[0]) : [o.cx - o.r, o.cx + o.r], ys = o.pts ? o.pts.map(q => q[1]) : [o.cy - o.r, o.cy + o.r];
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), k = 1.45 * Math.max((x1 - x0) / app.W, (y1 - y0) / app.H);
+        app.setRadius((x0 + x1) / 2, (y0 + y1) / 2, k * Math.min(app.W, app.H) / 2);
+        app.requestDraw(true);
+      }
+      changed(app);
+      const deg = (Math.asin(Math.min(1, r.margin)) * 180 / Math.PI).toPrecision(2);
+      end(`${r.n ? `${r.n} vertices${r.convex ? '' : ', not convex'}${r.symmetric ? ', symmetric under a half turn' : ''}` : `A circle of radius ${fmt(r.outer.r)}`}${zi ? ' (zoomed out to show it)' : ''}; the flow crosses ${r.direction === 'in' ? 'inwards' : 'outwards'} at ${deg}° or more${r.hole ? '' : '. No hole round the fixed point passed: no closed orbit is claimed'}`);
+    };
+    setTimeout(next, 30);   // after the button and the toast have been painted
+  },
+};
 
 // ---------- pointer details ----------
 

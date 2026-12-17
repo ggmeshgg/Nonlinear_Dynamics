@@ -2366,6 +2366,351 @@ function judge(region, index, flow, fp, breaks, grid) {
   };
 }
 
+// ----- fitting a trapping region -----
+// A search for a polygon round a fixed point that the flow crosses one way only: a proposer, never a judge. What it
+// returns has been through analyzeRegion exactly as a drawn region is, and only that verdict is reported.
+// The search: a convex polygon of N vertices containing the fixed point and no other, inside `box`; its cost is the
+// worst sine of the angle at which the flow crosses an edge the wrong way (sampled; < 0 means every sample is right),
+// lowered by simulated annealing, one vertex at a time. N grows from 3 until the worst sine clears minMargin, so the
+// answer is the polygon of fewest vertices with that margin; if none clears it, the one that came nearest.
+// Symmetry: a closed orbit round p can only share a symmetry that keeps the sense of rotation, so only the half turn
+// about p is looked for, f(2p − z) = −f(z). When the field has it, the intersection of a trapping region with its image
+// is a trapping region, so nothing is lost by searching polygons with that symmetry first (N even, half the vertices).
+// Free polygons: when no convex polygon does (another fixed point in the hollow of a bent cycle, which every convex
+// curve round the cycle would take in), convexity is given up: any polygon that does not cross itself. Such a shape is
+// not found from a circle, so this search starts from the flow: a trajectory leaving the point (backwards in time from
+// an attractor) is followed until it closes on itself, and the polygon starts as that loop, pushed a little away from
+// the point. The loop is only where the search begins; it is not evidence of anything, and without one this class is
+// skipped.
+// Direction: inward round a repeller (the region traps), outward round an attractor (it traps in backward time).
+// Before any polygon, circles centred on the point are tried (one number to choose, and nothing is simpler to read):
+// where the flow mostly turns round the point, as in a polar system, a polygon would need very many sides.
+
+const fitRandom = seed => { let s = seed % 2147483647 || 1; return () => (s = (s * 16807) % 2147483647) / 2147483647; };
+// the largest of sgn · f·n/|f| over the closed edge a → b of a counterclockwise polygon, n its outward normal
+function fitEdge(a, b, sgn, m) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy), nx = dy / len, ny = -dx / len;
+  let w = -1;
+  for (let i = 0; i <= m; i++) {
+    const t = i / m, x = a[0] + t * dx, y = a[1] + t * dy, u = fx(x, y), v = gy(x, y), h = Math.hypot(u, v);
+    const c = h > 0 && isFinite(h) ? sgn * (u * nx + v * ny) / h : 1;   // a fixed point or a pole on the edge: the worst
+    if (c > w) w = c;
+  }
+  return w;
+}
+const fitInside = (pts, x, y) => {
+  let c = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [xi, yi] = pts[i], [xj, yj] = pts[j];
+    if ((yi > y) !== (yj > y) && x < xj + (y - yj) * (xi - xj) / (yi - yj)) c = !c;
+  }
+  return c;
+};
+// do the open segments a–b and c–d cross or touch?
+function fitCross(a, b, c, d) {
+  const o = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = o(c, d, a), d2 = o(c, d, b), d3 = o(a, b, c), d4 = o(a, b, d);
+  return d1 * d2 <= 0 && d3 * d4 <= 0;
+}
+// counterclockwise, inside the box, round p and round none of the others; and convex, or (free) only not crossing itself
+function fitValid(pts, p, others, box, free) {
+  const n = pts.length;
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const a = pts[(i + n - 1) % n], q = pts[i], b = pts[(i + 1) % n];
+    if (q[0] < box.x0 || q[0] > box.x1 || q[1] < box.y0 || q[1] > box.y1) return false;
+    if (!free) { if (!((q[0] - a[0]) * (b[1] - q[1]) - (q[1] - a[1]) * (b[0] - q[0]) > 0)) return false; continue; }
+    area += q[0] * b[1] - b[0] * q[1];
+    if (!(Math.hypot(b[0] - q[0], b[1] - q[1]) > 0)) return false;
+    for (let j = i + 2; j < n; j++) if (!(i === 0 && j === n - 1) && fitCross(q, b, pts[j], pts[(j + 1) % n])) return false;
+  }
+  if (free && !(area > 0)) return false;
+  return fitInside(pts, p.x, p.y) && !others.some(o => fitInside(pts, o.x, o.y));
+}
+const fitWorst = (pts, sgn, m) => Math.max(...pts.map((a, i) => fitEdge(a, pts[(i + 1) % pts.length], sgn, m)));
+function fitDistance(pts, x, y) {
+  let d = Infinity;
+  pts.forEach((a, i) => {
+    const b = pts[(i + 1) % pts.length], dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const u = l2 > 0 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / l2)) : 0;
+    d = Math.min(d, Math.hypot(x - a[0] - u * dx, y - a[1] - u * dy));
+  });
+  return d;
+}
+// does the field turn into its opposite under the half turn about p? Sampled round p; a claim about the samples only,
+// and one that costs nothing if wrong, since what is found is checked without it.
+function fitHalfTurn(p, box, rnd) {
+  const r = Math.min(box.x1 - box.x0, box.y1 - box.y0) / 2;
+  let n = 0;
+  for (let i = 0; i < 40; i++) {
+    const dx = r * (2 * rnd() - 1), dy = r * (2 * rnd() - 1);
+    const a = [fx(p.x + dx, p.y + dy), gy(p.x + dx, p.y + dy)], b = [fx(p.x - dx, p.y - dy), gy(p.x - dx, p.y - dy)];
+    if (![...a, ...b].every(isFinite)) continue;
+    const sc = Math.hypot(...a) + Math.hypot(...b);
+    if (Math.hypot(a[0] + b[0], a[1] + b[1]) > 1e-9 * sc) return false;
+    n++;
+  }
+  return n >= 20;
+}
+// The loop a trajectory from next to p settles on, followed by arc length (forwards for sgn > 0): [[x, y], …] round p
+// once, or null if it leaves the box, stops, or has not closed to within a hundredth of the box after 400 turns' worth
+// of steps.
+function fitLoop(p, sgn, box, rnd) {
+  const size = Math.min(box.x1 - box.x0, box.y1 - box.y0), h = size / 400, th0 = TAU * rnd();
+  const v = (x, y) => { const u = fx(x, y), w = gy(x, y), m = Math.hypot(u, w); return m > 0 && isFinite(m) ? [sgn * u / m, sgn * w / m] : null; };
+  let x = p.x + 2 * h * Math.cos(th0), y = p.y + 2 * h * Math.sin(th0), turn = 0, loop = [], prev = null;
+  for (let i = 0; i < 400000; i++) {
+    const k1 = v(x, y), k2 = k1 && v(x + h * k1[0] / 2, y + h * k1[1] / 2), k3 = k2 && v(x + h * k2[0] / 2, y + h * k2[1] / 2), k4 = k3 && v(x + h * k3[0], y + h * k3[1]);
+    if (!k4) return null;
+    const nx = x + h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]), ny = y + h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
+    if (nx < box.x0 || nx > box.x1 || ny < box.y0 || ny > box.y1) return null;
+    turn += Math.atan2((x - p.x) * (ny - p.y) - (y - p.y) * (nx - p.x), (x - p.x) * (nx - p.x) + (y - p.y) * (ny - p.y));
+    x = nx; y = ny;
+    loop.push([x, y]);
+    if (Math.abs(turn) >= TAU) {
+      // once round: closed if it is back where the last turn ended
+      if (prev && Math.hypot(x - prev[0], y - prev[1]) < 0.01 * size && loop.length > 8) return loop;
+      prev = [x, y]; turn = 0; loop = [];
+    }
+  }
+  return null;
+}
+// N points of the loop chosen so that the polygon through them stays as near the loop as it can (start with three,
+// then add, each time, the loop's point furthest from the polygon so far: the tight bends get their vertices first),
+// each then moved the distance d out of the loop along its normal there. Moving them away from p instead would slide
+// a point along the loop wherever the loop runs towards p.
+function fitFromLoop(loop, p, N, d, sym) {
+  const step = Math.max(1, Math.floor(loop.length / 600)), Q = loop.filter((_, i) => i % step === 0), L = Q.length;
+  if (L < 2 * N) return null;
+  let area = 0;
+  Q.forEach((a, i) => { const b = Q[(i + 1) % L]; area += a[0] * b[1] - b[0] * a[1]; });
+  const o = area > 0 ? 1 : -1;
+  const idx = [0, Math.floor(L / 3), Math.floor(2 * L / 3)];
+  const off = (q, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy, u = l2 > 0 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(q[0] - a[0] - u * dx, q[1] - a[1] - u * dy);
+  };
+  while (idx.length < N) {
+    let far = -1, at = -1, after = 0;
+    for (let k = 0; k < idx.length; k++) {
+      const i0 = idx[k], i1 = idx[(k + 1) % idx.length], n = (i1 - i0 + L) % L;
+      for (let m = 1; m < n; m++) { const e = off(Q[(i0 + m) % L], Q[i0], Q[i1]); if (e > far) { far = e; at = (i0 + m) % L; after = k; } }
+    }
+    if (at < 0) return null;
+    idx.splice(after + 1, 0, at);
+  }
+  const pts = idx.map(j => {
+    const a = Q[(j + L - 2) % L], q = Q[j], b = Q[(j + 2) % L], tx = b[0] - a[0], ty = b[1] - a[1], m = Math.hypot(tx, ty) || 1;
+    return [q[0] + o * d * ty / m, q[1] - o * d * tx / m];
+  });
+  if (o < 0) pts.reverse();   // counterclockwise
+  if (sym) for (let i = 0; i < N / 2; i++) pts[i + N / 2] = [2 * p.x - pts[i][0], 2 * p.y - pts[i][1]];
+  return pts;
+}
+function fitAnneal({ p, others, box, N, sym, free, sgn, iters, rnd, init = null, seeded = false }) {
+  if (seeded && !init) return null;
+  const scale = Math.min(box.x1 - box.x0, box.y1 - box.y0) / 4;
+  let R0 = Math.min(scale, 0.9 * Math.min(p.x - box.x0, box.x1 - p.x, p.y - box.y0, box.y1 - p.y));
+  for (const o of others) R0 = Math.min(R0, 0.5 * Math.hypot(o.x - p.x, o.y - p.y));
+  if (!(R0 > 0)) return null;
+  const ph = TAU * rnd(), half = N / 2, wide = init ? 0.15 : 1;   // from a loop: small moves only
+  const pts = init || Array.from({ length: N }, (_, i) => [p.x + R0 * Math.cos(ph + TAU * i / N), p.y + R0 * Math.sin(ph + TAU * i / N)]);
+  if (!fitValid(pts, p, others, box, free)) return null;
+  const edge = i => fitEdge(pts[i], pts[(i + 1) % N], sgn, 24);
+  const w = pts.map((_, i) => edge(i));
+  let cur = Math.max(...w), best = cur, bestPts = pts.map(q => q.slice());
+  for (let it = 0; it < iters; it++) {
+    const left = 1 - it / iters, T = 0.05 * wide * left * left, sig = scale * wide * (0.3 * left + 0.01);
+    const k = Math.floor(rnd() * N) % N, k2 = (k + half) % N, old = pts[k], old2 = sym ? pts[k2] : null;
+    pts[k] = [old[0] + sig * fitGauss(rnd), old[1] + sig * fitGauss(rnd)];
+    if (sym) pts[k2] = [2 * p.x - pts[k][0], 2 * p.y - pts[k][1]];
+    if (!fitValid(pts, p, others, box, free)) { pts[k] = old; if (sym) pts[k2] = old2; continue; }
+    const touched = sym ? [(k + N - 1) % N, k, (k2 + N - 1) % N, k2] : [(k + N - 1) % N, k], was = touched.map(i => w[i]);
+    for (const i of touched) w[i] = edge(i);
+    const now = Math.max(...w);
+    if (now <= cur || rnd() < Math.exp((cur - now) / (T + 1e-9))) {
+      cur = now;
+      if (cur < best) { best = cur; bestPts = pts.map(q => q.slice()); }
+    } else { pts[k] = old; if (sym) pts[k2] = old2; touched.forEach((i, j) => { w[i] = was[j]; }); }
+  }
+  return { pts: bestPts, worst: best };
+}
+const fitGauss = rnd => Math.sqrt(-2 * Math.log(rnd() + 1e-12)) * Math.cos(TAU * rnd());
+
+// the worst of sgn · f·n/|f| on the circle of radius R round p, 360 samples
+function fitCircleWorst(p, R, sgn) {
+  let w = -1;
+  for (let i = 0; i < 360; i++) {
+    const c = Math.cos(TAU * i / 360), s = Math.sin(TAU * i / 360), x = p.x + R * c, y = p.y + R * s, u = fx(x, y), v = gy(x, y), h = Math.hypot(u, v);
+    const q = h > 0 && isFinite(h) ? sgn * (u * c + v * s) / h : 1;
+    if (q > w) w = q;
+  }
+  return w;
+}
+// The circle round p crossed at the largest angle, its radius rounded as the polygon's coordinates are, with a hole
+// and analyzeRegion's report, as fitVerify. → { outer, r, margin, a, full } or null.
+function fitCircle({ p, others, box, sgn, st, fps, minMargin }) {
+  let Rmax = Math.min(p.x - box.x0, box.x1 - p.x, p.y - box.y0, box.y1 - p.y);
+  for (const o of others) Rmax = Math.min(Rmax, Math.hypot(o.x - p.x, o.y - p.y));
+  if (!(Rmax > 0)) return null;
+  let R = 0, worst = 0;
+  for (let k = 1; k < 80; k++) { const w = fitCircleWorst(p, Rmax * k / 80, sgn); if (w < worst) { worst = w; R = Rmax * k / 80; } }
+  if (!R) return null;
+  const unit = 10 ** Math.floor(Math.log10(Rmax)), target = Math.max(worst / 2, -minMargin);
+  let partial = null;
+  for (const step of [unit, unit / 2, unit / 10, unit / 100, 0]) {
+    let r = step ? +(Math.round(R / step) * step).toPrecision(12) : R;
+    if (step && r >= Rmax) r = +(Math.floor(R / step) * step).toPrecision(12);
+    if (!(r > 0) || r >= Rmax) continue;
+    const w = fitCircleWorst(p, r, sgn);
+    if (!(w < 0) || w > target) continue;
+    // a centre the finder put within rounding of an axis is on it
+    const tidy = v => Math.abs(v) < 1e-9 * Rmax ? 0 : v;
+    const outer = { type: 'circle', cx: tidy(p.x), cy: tidy(p.y), r };
+    for (const k of [0.1, 0.02, 0.004]) {
+      const hr = +(k * r).toPrecision(2), hole = holeAround(p, hr), mr = hole ? makeRegion(outer, hole) : null;
+      if (!mr || !mr.ok) continue;
+      const a = analyzeRegion(mr.region, { st, fps });
+      if (a.verdict.closedOrbit === 'exists') return { outer, r: hr, margin: -w, a, full: true };
+    }
+    if (!partial) {
+      const mr = makeRegion(outer), a = mr.ok ? analyzeRegion(mr.region, { st, fps }) : null;
+      if (a && (sgn > 0 ? a.verdict.trapping : a.verdict.repelling)) partial = { outer, r: null, margin: -w, a, full: false };
+    }
+  }
+  return partial;
+}
+
+// The found polygon with its coordinates rounded to as few digits as still pass, a hole built round p by holeAround,
+// and analyzeRegion's report on the two. → { outer, r, margin, a, full } (full: a closed orbit is claimed; otherwise the
+// outer curve alone is crossed one way only and no hole round p passed), or null.
+function fitVerify(found, { p, others, box, sym, free, sgn, st, fps, minMargin }) {
+  const size = Math.min(box.x1 - box.x0, box.y1 - box.y0), unit = 10 ** Math.floor(Math.log10(size / 2));
+  const N = found.length;
+  let partial = null;
+  const mirror = pts => { if (sym) for (let i = 0; i < N / 2; i++) pts[i + N / 2] = [+(2 * p.x - pts[i][0]).toPrecision(12), +(2 * p.y - pts[i][1]).toPrecision(12)]; return pts; };
+  const cost = pts => fitValid(pts, p, others, box, free) ? fitWorst(pts, sgn, 96) : 2;
+  // rounding may spend the margin down to minMargin, or half of it when there was less than twice that
+  const target = Math.max(fitWorst(found, sgn, 96) / 2, -minMargin);
+  for (const step of [unit / 10, unit / 100, unit / 1000, 0]) {
+    const rd = v => step ? +(Math.round(v / step) * step).toPrecision(12) : v;
+    const pts = mirror(found.map(q => [rd(q[0]), rd(q[1])]));
+    let worst = cost(pts);
+    // on the lattice, each vertex in turn to whichever of its eight neighbours is best, until none helps
+    for (let pass = 0, moved = true; step && moved && pass < 6; pass++) {
+      moved = false;
+      for (let i = 0; i < (sym ? N / 2 : N); i++) {
+        const [x0, y0] = pts[i];
+        let at = [x0, y0];
+        for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) {
+          if (!dx && !dy) continue;
+          pts[i] = [rd(x0 + dx * step), rd(y0 + dy * step)]; mirror(pts);
+          const c = cost(pts);
+          if (c < worst) { worst = c; at = pts[i]; moved = true; }
+        }
+        pts[i] = at; mirror(pts);
+      }
+    }
+    if (!(worst < 0) || worst > target) continue;
+    const outer = { type: 'polygon', pts }, alone = makeRegion(outer);
+    if (!alone.ok) continue;
+    let room = fitDistance(pts, p.x, p.y);
+    for (const o of others) room = Math.min(room, Math.hypot(o.x - p.x, o.y - p.y));
+    for (const k of [0.1, 0.02, 0.004]) {
+      const r = +(k * room).toPrecision(2), hole = r > 0 ? holeAround(p, r) : null, mr = hole ? makeRegion(outer, hole) : null;
+      if (!mr || !mr.ok) continue;
+      const a = analyzeRegion(mr.region, { st, fps });
+      if (a.verdict.closedOrbit === 'exists') return { outer, r, margin: -worst, a, full: true };
+    }
+    if (!partial) {
+      const a = analyzeRegion(alone.region, { st, fps });
+      if (sgn > 0 ? a.verdict.trapping : a.verdict.repelling) partial = { outer, r: null, margin: -worst, a, full: false };
+    }
+  }
+  return partial;
+}
+
+// The search, one polygon size at a time, so that a page can draw between steps: yields { x, y, n, symmetric, free } before
+// each size (n 0: circles; free: not held convex) and returns the result (see fitRegion).
+export function* fitRegionSteps({ box, st = {}, fps = [], maxN = 12, maxFree = 24, minMargin = 0.05, seed = 1, iters = 20000, restarts = 2 } = {}) {
+  const rnd = fitRandom(seed), frame = makeRegion({ type: 'polygon', pts: [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]] });
+  if (!frame.ok) return { ok: false, why: 'The window has no area.' };
+  const all = regionFixedPoints(frame.region, { st, fps }).all.map(e => e.p);
+  if (!all.length) return { ok: false, why: 'No fixed point was found in the window, and a closed orbit has to go round one.' };
+  const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+  // round a node or a spiral only: a hole can be built there, and its index is +1
+  const cands = all.filter(p => p.x > box.x0 && p.x < box.x1 && p.y > box.y0 && p.y < box.y1 && holeAround(p, 1))
+    .sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy)).slice(0, 3);
+  if (!cands.length) return { ok: false, why: 'No node or spiral was found in the window to build a region round.' };
+  let best = null, partial = null;
+  const done = (v, p, sgn, sym, free = false) => ({
+    ok: true, outer: v.outer, hole: v.full ? { type: 'around', x: p.x, y: p.y, r: v.r } : null,
+    fp: { x: p.x, y: p.y }, direction: sgn > 0 ? 'in' : 'out', symmetric: sym, convex: !free, n: v.outer.pts ? v.outer.pts.length : 0, margin: v.margin,
+    closedOrbit: v.a.verdict.closedOrbit, analysis: v.a,
+  });
+  for (const p of cands) {
+    const J = jac(p.x, p.y), sgn = J[0] + J[3] > 0 ? 1 : -1, others = all.filter(q => q !== p);
+    const ctx = { p, others, box, sgn, st, fps, minMargin };
+    const halfTurn = fitHalfTurn(p, box, rnd);
+    yield { x: p.x, y: p.y, n: 0, symmetric: true };
+    const c = fitCircle(ctx);
+    if (c && c.full && c.margin >= minMargin) return done(c, p, sgn, true);
+    if (c && c.full) best = { v: c, p, sgn, sym: true };
+    if (c && !c.full && (!partial || c.margin > partial.v.margin)) partial = { v: c, p, sgn, sym: true };
+    // convex first, then free; with the half turn first in each
+    const classes = [...(halfTurn ? [[true, false]] : []), [false, false], ...(halfTurn ? [[true, true]] : []), [false, true]];
+    let skipFree = false, loop;
+    for (const [sym, free] of classes) {
+      if (!sym && skipFree) { skipFree = false; continue; }
+      if (free && loop === undefined) loop = fitLoop(p, sgn, box, rnd);
+      if (free && !loop) break;
+      let negative = false;
+      for (let N = free ? 6 : sym ? 4 : 3; N <= (free ? maxFree : maxN); N += free || sym ? 2 : 1) {
+        yield { x: p.x, y: p.y, n: N, symmetric: sym, free };
+        let r = null;
+        for (let k = 0; k < restarts; k++) {
+          if (k && r && r.worst > 0.15 && !free) break;   // nowhere near: a second start is not worth its time
+          const q = fitAnneal({ p, others, box, N, sym, free, sgn, iters, rnd, seeded: free, init: free && fitFromLoop(loop, p, N, (k ? 0.06 : 0.025) * Math.min(box.x1 - box.x0, box.y1 - box.y0), sym) });
+          if (q && (!r || q.worst < r.worst)) r = q;
+        }
+        if (!r && free) continue;   // so few points of the loop make a polygon that crosses itself: more may not
+        if (!r) break;
+        if (r.worst < 0) {
+          negative = true;
+          const v = fitVerify(r.pts, { ...ctx, sym, free });
+          if (v && v.full && v.margin >= minMargin) return done(v, p, sgn, sym, free);
+          if (v && v.full && (!best || v.margin > best.v.margin)) best = { v, p, sgn, sym, free };
+          if (v && !v.full && (!partial || v.margin > partial.v.margin)) partial = { v, p, sgn, sym, free };
+        }
+        if (N >= (free ? 16 : sym ? 8 : 6) && !negative) break;   // still crossed the wrong way: more vertices will not turn it
+      }
+      if (best) break;
+      // a convex N-gon that traps gives, cut by its image, a symmetric one of at most 2N sides: none found, none to find
+      skipFree = sym && !negative;
+    }
+    if (best) break;
+  }
+  const got = best || partial;
+  if (got) return done(got.v, got.p, got.sgn, got.sym, got.free);
+  return {
+    ok: false, tried: cands.map(p => ({ x: p.x, y: p.y })),
+    why: `No circle round a fixed point and no convex polygon of up to ${maxN} vertices or other polygon of up to ${maxFree} was found in the window that the flow crosses one way only. That is a search that failed, not a proof: a closed orbit is not ruled out.`,
+  };
+}
+
+// A region the flow crosses one way only, found by search and checked by analyzeRegion. box { x0, x1, y0, y1 } bounds
+// the vertices; st and fps as for analyzeRegion. →
+// { ok: true, outer: { type: 'circle', cx, cy, r } | { type: 'polygon', pts }, hole: { type: 'around', x, y, r } | null (the hole holeAround builds
+//   round fp with that r; null when none passed, and then no closed orbit is claimed), fp, direction: 'in' | 'out',
+//   symmetric (the curve is its own image under the half turn about fp), convex (false: a polygon from the
+//   free class), n (vertices; 0 for a circle), margin (the
+//   smallest sine of the angle at which the flow crosses the outer curve, over 97 samples an edge or 360 round a circle), closedOrbit and analysis: analyzeRegion's }
+// or { ok: false, why }. The same seed gives the same polygon.
+export function fitRegion(opts) {
+  const it = fitRegionSteps(opts);
+  for (;;) { const s = it.next(); if (s.done) return s.value; }
+}
+
 // ---------- mass-action reaction network ----------
 // Hárs–Tóth: a polynomial system is realizable iff every negative term in ẋ contains x (and likewise for y).
 // Signs of parameter-dependent coefficients come from the current slider values.
