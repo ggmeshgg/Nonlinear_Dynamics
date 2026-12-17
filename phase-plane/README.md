@@ -75,6 +75,31 @@ Site: https://ggmeshgg.github.io/Nonlinear_Dynamics/phase-plane/
   fixed point from its linearization, because a plain small circle round a spiral
   is often crossed both ways (round the glycolysis repeller the flow enters it on
   two arcs).
+  - *The wand* (Trap in the toolbar, key W) looks for a trapping region itself and
+    puts it in place of the one drawn. It is a search, and proves nothing: what it
+    finds is checked and reported exactly as a region drawn by hand, and when it
+    finds nothing that is said to be a failed search, not the absence of a closed
+    orbit. Round a node or a spiral in the window (inward round a repeller,
+    outward round an attractor) it tries first a circle centred on the point, then
+    convex polygons of 3, 4, … 12 vertices, moving one vertex at a time (simulated
+    annealing) to lower the worst sine of the angle at which the flow crosses the
+    wrong way, and stops at the first that is crossed at 0.05 (about 3°) or more:
+    the fewest vertices, not the best margin. If the field is unchanged by the
+    half turn about the point (van der Pol), polygons with that symmetry are tried
+    first; no other symmetry is, since a reflection reverses the sense of
+    rotation. If no convex polygon does (a bent cycle with another fixed point in
+    its hollow, which every convex curve round the cycle would take in), polygons
+    that are only kept from crossing themselves are tried, up to 24 vertices; these
+    start from the loop that a trajectory leaving the point settles on, pushed a
+    little outwards, with vertices first where the loop bends most. The loop is
+    only where the search begins, and is no part of the evidence. Coordinates are
+    rounded to as few digits as still pass, and the hole
+    is the one built round the fixed point. If the window holds no such region, or
+    only one crossed at a smaller angle, one 2.5 and then 6 times as large is
+    searched and the view zooms out to what is found there. Only outer
+    curves round a single fixed point are tried, so a cycle round several
+    points, or one that needs a hole larger than the built one (the outer of two
+    nested cycles), is not found.
   - *Index.* The net number of turns of the field on one counterclockwise trip
     round each curve. Arcs are halved until the field's angle moves by less than
     0.5 rad on each, so a fixed point just off the curve counts on the correct
@@ -244,6 +269,16 @@ polygons in random linear fields where algebra puts them; Strogatz's glycolysis
 pentagon (inward but for four corner touches), Van der Pol, the annulus of
 ṙ = r(1 − r²), and trapping verdicts against trajectories integrated in the test.
 
+`test/fit.test.js` checks the wand against what it never saw: the region found
+for van der Pol holds the limit cycle integrated in the test (amplitude 2.0086)
+and has the field's half-turn symmetry; the one for glycolysis holds its
+repeller; for ṙ = r(r² − 1) and the subcritical Hopf pair it is a circle with
+the unstable cycle, known in closed form, inside; for a horseshoe-shaped cycle
+with two fixed points in its hollow, where no convex curve can do, it is a dented
+polygon round the cycle and not round them; trajectories started on every
+boundary never leave; and linear spirals, a saddle and a field with no fixed
+point get no region.
+
 `test/ch7.test.js` checks chapter 7 against algebra or an RK4 integration written
 in the test: gradient systems and the angle field, Strogatz examples 7.2.2 and
 7.2.3, B = xᵃyᵇ, and that no B ever claims "no closed orbits" over van der Pol's
@@ -343,7 +378,7 @@ never reach a tool. A second finger sends `cancel`.
 Layers that are off are not drawn; `analyze()` also skips the work for the
 built-in ones. URL keys in use: `f g E B vars so mode p view t L` (main), `ix`
 (a plain Region circle), `rg` (any other region), `bif`, `ts`, `av` (dock tabs).
-Keys in use: `F C Z Esc Tab`, `I P H` (Region), `B T A` (dock tabs),
+Keys in use: `F C Z Esc Tab`, `I P H` (Region), `W` (the wand), `B T A` (dock tabs),
 `E V N O M L D G` (layers). Choose new ones that are free; an old link without a
 new key must still open the same view.
 
