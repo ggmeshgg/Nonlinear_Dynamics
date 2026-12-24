@@ -187,7 +187,9 @@ Site: https://ggmeshgg.github.io/Nonlinear_Dynamics/phase-plane/
   links the plot and the plane both ways. The period is that of the closed orbit
   the trajectory has settled on, named as a stable limit cycle, a neutral closed
   orbit (not a limit cycle) or undecided; if the trajectory has not settled it is
-  quoted as the period of the orbit being approached. In polar form the plot can
+  quoted as the period of the orbit being approached. The moving point of the
+  trajectory shown runs along both curves at the same t; past the end of the data
+  it goes back a whole number of periods, if the state there is the same. In polar form the plot can
   show r, θ.
 - **Averaging** (key A, a dock tab; Strogatz 7.6). For ẍ = F(x, ẋ), typed so or
   as ẋ = y: ω₀² = −∂F/∂x at the origin, everything else is the perturbation h,
@@ -372,6 +374,7 @@ never reach a tool. A second finger sends `cancel`.
   mount(el, app, bar) /* once: el is the pane, bar the space in the tab strip for controls */,
   available?(app)  /* false disables the toolbar button and closes the tab */,
   show(app), hide(app), resize(app), analyzed?(app),
+  clock?(now) /* every frame of the moving points: { t, alpha, of(seedIndex) → { p, rest } | null }, or null */,
   draw?(ctx, app, C) /* on the plane, every frame */,
   save?(app) -> { urlKey: string } | null  /* write only while shown */,
   load?(q, app) -> true to open the tab, preset?(p, app) }

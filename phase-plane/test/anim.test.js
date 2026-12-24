@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildModel, compileLatex, use, trajectory } from '../core.js';
 import { stretch, at, loopEnd, rateFor, MAX_STEPS } from '../ui/anim.js';
+import { dataTime } from '../ui/tabs/series.js';
 
 const b = { x0: -3, x1: 3, y0: -3, y1: 3 }, px = 6 / 900;
 function run(f, g, x, y, opt = {}) {
@@ -51,4 +52,11 @@ test('the rate is 1, or a power of ten for a very slow or fast system', () => {
   assert.equal(rateFor([run('y', '-x', 1, 0, { closed: true })], 6), 1);
   assert.equal(rateFor([run('0.01y', '-0.01x', 1, 0, { closed: true })], 6), 100);
   assert.equal(rateFor([run('1000y', '-1000x', 1, 0, { closed: true })], 6), 0.01);
+});
+test('the point on x(t), y(t): the clock itself, then whole periods back', () => {
+  assert.equal(dataTime(5, 40, 40, 6), 5);
+  assert.equal(dataTime(41, 40, 40, 6), 35);
+  assert.equal(dataTime(100, 40, 20, 6), 16);     // the plot ends before the data: 100 − 14·6
+  assert.equal(dataTime(41, 40, 40, 0), null);    // not periodic
+  assert.equal(dataTime(41, 40, 3, 6), null);     // no such time after the start: 41 − 7·6 < 0
 });
