@@ -12,6 +12,7 @@ import { PRESETS, applyPreset, encodeState, decodeState } from './state-url.js';
 import { mountSidebar, fmtEigs, fmtXY } from './sidebar.js';
 import { mountClosedOrbits } from './closed-orbits.js';
 import { mountTD } from './td.js';
+import { mountAnim, MAX_STEPS } from './anim.js';
 import { mountDock } from './dock.js';
 import { mountToolbar, mountLayers, closePopovers } from './toolbar.js';
 import LAYERS from './layers.js';
@@ -62,8 +63,8 @@ const viewGrid = (fn, step) => sampleGrid(fn, bounds(), Math.ceil(W / step) + 1,
 
 const conservative = () => !!(an && (an.hamiltonian || (an.E && an.E.conserved)));
 // on-screen trajectories: steps of a few pixels, symplectic when Hamiltonian
-const integrate = (x, y, dir, maxSteps) =>
-  trajectory(x, y, dir, maxSteps, bounds(), view.s, { closed: conservative(), symplectic: !!(an && an.hamiltonian) });
+const integrate = (x, y, dir, maxSteps, times = null) =>
+  trajectory(x, y, dir, maxSteps, bounds(), view.s, { closed: conservative(), symplectic: !!(an && an.hamiltonian), times });
 // the fixed point whose marker is under screen point (px, py), if any
 const fpAt = (px, py) => an && an.fps.find(p => { const [sx, sy] = toS(p.x, p.y); return Math.hypot(sx - px, sy - py) < 10; });
 const layerOn = id => LAYERS.find(l => l.id === id).enabled;
@@ -75,6 +76,10 @@ const app = {
   get W() { return W; }, get H() { return H; }, get DPR() { return DPR; },
   canvas: cv, ctx,
   toS, toW, bounds, radius, setRadius,
+  toolbarBox: () => {   // the part of the plot the toolbar covers, in plot pixels
+    const p = cv.getBoundingClientRect(), r = $('toolbar').getBoundingClientRect();
+    return { left: r.left - p.left, right: r.right - p.left, bottom: r.bottom - p.top };
+  },
   integrate, conservative, fpAt,
   requestDraw, saveURL, toast, setParam,
   tools: TOOLS, actions: ACTIONS, tabs: TABS, layers: LAYERS,
@@ -283,7 +288,8 @@ function analyze() {
       an.auto.push({ f: integrate(x, y, 1, 1500), b: integrate(x, y, -1, 1500) });
     }
   }
-  an.user = state.seeds.map(([x, y]) => ({ f: integrate(x, y, 1, 6000), b: integrate(x, y, -1, 6000) }));
+  // ft: the time of every point of f, for the moving points
+  an.user = state.seeds.map(([x, y]) => { const ft = []; return { f: integrate(x, y, 1, MAX_STEPS, ft), ft, b: integrate(x, y, -1, MAX_STEPS) }; });
 }
 
 function edotImage() {
@@ -324,6 +330,7 @@ new ResizeObserver(resize).observe(cv);
 const sidebar = mountSidebar(app);
 app.ch7 = mountClosedOrbits(app);   // closed orbits: sidebar section, layers L D G, run after the analysis
 const drawTD = mountTD($('td'), app);
+const anim = mountAnim($('anim'), app);
 app.dock = mountDock($('dock'), TABS, app);
 const toolbar = mountToolbar($('toolbar'), $('cards'), $('helppop'), app);
 const renderLayers = mountLayers($('layersbtn'), $('layerspop'), app);
@@ -338,6 +345,7 @@ function draw() {
     try { analyze(); } catch (e) { console.error(e); an = null; }
     for (const x of [...TOOLS, ...TABS, ...LAYERS]) x.analyzed?.(app);
     app.dock.analyzed();
+    anim.analyzed();
     toolbar.refresh();
     sidebar.render();
     app.ch7.analyzed();

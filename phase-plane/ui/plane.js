@@ -36,7 +36,10 @@ export function drawGrid(ctx, app, C) {
   for (let y = Math.ceil(b.y0 / step) * step; y <= b.y1; y += step) if (Math.abs(y) > step / 2) ctx.fillText(fmtT(y), lx, toS(0, y)[1] + 4);
   ctx.font = 'italic 15px "Times New Roman", serif'; ctx.fillStyle = C.ink;
   ctx.fillText(plainSym(app.state.vars[0]), W - 18, ly - 12);
-  ctx.fillText(plainSym(app.state.vars[1]), lx + 4, 18);
+  // the y name stands left of its axis (right of the numbers when there is no room), below the toolbar if that covers it
+  const yn = plainSym(app.state.vars[1]), w = ctx.measureText(yn).width, left = lx - 10 - w, yx = left >= 4 ? left : lx + 36;
+  const tb = app.toolbarBox();
+  ctx.fillText(yn, yx, yx < tb.right + 4 && yx + w > tb.left - 4 ? tb.bottom + 18 : 18);
 }
 
 // line segments [x0, y0, x1, y1, ...] in world coordinates, as contour() returns them
