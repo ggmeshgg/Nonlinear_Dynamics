@@ -75,6 +75,10 @@ const app = {
   get W() { return W; }, get H() { return H; }, get DPR() { return DPR; },
   canvas: cv, ctx,
   toS, toW, bounds, radius, setRadius,
+  toolbarBox: () => {   // the part of the plot the toolbar covers, in plot pixels
+    const p = cv.getBoundingClientRect(), r = $('toolbar').getBoundingClientRect();
+    return { left: r.left - p.left, right: r.right - p.left, bottom: r.bottom - p.top };
+  },
   integrate, conservative, fpAt,
   requestDraw, saveURL, toast, setParam,
   tools: TOOLS, actions: ACTIONS, tabs: TABS, layers: LAYERS,
