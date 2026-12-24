@@ -36,6 +36,14 @@ Site: https://ggmeshgg.github.io/Nonlinear_Dynamics/phase-plane/
   At a stable point the error test passes at any step and time would run on while
   the point stands still, so a trajectory that has not left a ball of 50
   tolerances in 200 steps ends there.
+- **Moving points.** On every trajectory you start, a point leaves the start at
+  t = 0 and runs forward, all on one clock: 1 s is 1 unit of t, or a power of ten
+  of it, the same for all, when the system is very slow or fast. Closed orbits
+  repeat without a seam, and a trajectory cut only by its step budget (towards a
+  limit cycle) is integrated further. A point that reaches a fixed point to
+  within 1.5 px stays there; one that leaves the view is gone. When all of these
+  have ended, all points restart together after a fade. Off when the system asks
+  for reduced motion.
 - **Structure.** div f is differentiated symbolically (Compute Engine) and
   checked for identical zero, or zero at the current parameter values; finite
   differences are the fallback when no closed form exists. The badge says which.
@@ -306,6 +314,7 @@ and the legend sit at the bottom left of the plot.
 |---|---|
 | `ui/main.js` | state, rebuild and analysis, draw loop, pointer and keys, boot; registers tools and tabs |
 | `ui/plane.js` | colours and drawing helpers: grid, field, paths, fixed-point markers |
+| `ui/anim.js` | the points moving along the user's trajectories |
 | `ui/layers.js` | the overlay layers, in drawing order |
 | `ui/sidebar.js` | structure badges, fixed-point table, reaction network |
 | `ui/closed-orbits.js` | the Closed orbits section and its analyses, run after the plot |
@@ -327,7 +336,7 @@ to `TOOLS` or `TABS` (or add a layer to `ui/layers.js`). Every hook receives
   `app.modelId` (changes with the equations); `app.view` `{cx, cy, s}` (mutate in
   place); `app.W`, `app.H`, `app.DPR`; `app.canvas`.
 - `app.toS(x, y)`, `app.toW(px, py)`, `app.bounds()`, `app.radius()`,
-  `app.setRadius(cx, cy, r)`; `app.integrate(x, y, dir, maxSteps)`,
+  `app.setRadius(cx, cy, r)`; `app.integrate(x, y, dir, maxSteps, times?)`,
   `app.conservative()`, `app.fpAt(px, py)` (fixed point under a screen point).
 - `app.requestDraw(reanalyze)`, `app.saveURL()`, `app.toast(text)`,
   `app.setParam(name, value)`, `app.setTool(id)`, `app.toggleLayer(id)`,
