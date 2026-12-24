@@ -3,6 +3,7 @@
 // A closed orbit is run round and round; a trajectory that only used up its step budget is integrated further as
 // the clock gets there. The others end: at rest at a fixed point (the point stays there), or out of the view.
 // When all that end have ended, every point fades and the clock starts again; with none that end it never does.
+// The open dock tab hears the clock too (tab.clock), so that x(t), y(t) shows the same moment.
 // They are drawn on a canvas of their own, so that the plane is not repainted at every frame.
 import { fx, gy } from '../core.js';
 import { colors } from './plane.js';
@@ -67,12 +68,14 @@ export function rateFor(runs, size) {
 
 export function mountAnim(cv, app) {
   const c = cv.getContext('2d'), still = matchMedia('(prefers-reduced-motion: reduce)');
-  let first = [], runs = [], t = 0, rate = 1, last = 0, frame = 0, key = '', C = null;
+  let first = [], runs = [], seed = [], t = 0, rate = 1, last = 0, frame = 0, key = '', C = null;
 
   // after every analysis: the same clock on the new curves; a change of system or of the starts restarts it
   function analyzed() {
     const b = app.bounds(), k = app.modelId + JSON.stringify(app.state.seeds);
-    first = (app.an?.user || []).filter(o => o.ft.length > 1).map(o => stretch(o.f, o.ft, b, app.view.s));
+    const user = app.an?.user || [];
+    seed = user.map((_, i) => i).filter(i => user[i].ft.length > 1);   // runs[j] is the trajectory of seed[j]
+    first = seed.map(i => stretch(user[i].f, user[i].ft, b, app.view.s));
     runs = [...first];
     rate = rateFor(first, 2 * app.radius());
     if (k !== key) { key = k; t = 0; }
@@ -97,7 +100,7 @@ export function mountAnim(cv, app) {
   function tick(now) {
     frame = 0;
     c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, cv.width, cv.height);
-    if (!runs.length || still.matches) return;
+    if (!runs.length || still.matches) { tell(null); return; }
     frame = requestAnimationFrame(tick);
     t += rate * (last ? Math.min(0.1, (now - last) / 1000) : 0);   // a tab in the background does not run ahead
     last = now;
@@ -105,10 +108,12 @@ export function mountAnim(cv, app) {
     const stop = loopEnd(runs, rate) + HOLD * rate;
     if (t >= stop || pos.includes(undefined)) { t = 0; runs = [...first]; pos = runs.map((_, i) => where(i)); }
     c.setTransform(app.DPR, 0, 0, app.DPR, 0, 0);
-    c.globalAlpha = Math.max(0, Math.min(1, t / rate / FADE, (stop - t) / rate / FADE));
+    const alpha = c.globalAlpha = Math.max(0, Math.min(1, t / rate / FADE, (stop - t) / rate / FADE));
     c.fillStyle = C.traj; c.strokeStyle = C.canvas; c.lineWidth = 2;
     for (const p of pos) if (p) { c.beginPath(); c.arc(...app.toS(...p), 7.5, 0, 2 * Math.PI); c.fill(); c.stroke(); }
+    tell({ t, alpha, of: i => { const j = seed.indexOf(i); return j < 0 || !pos[j] ? null : { p: pos[j], rest: runs[j].kind === 'rest' }; } });
   }
+  const tell = now => { for (const x of app.tabs) x.clock?.(now); };
   still.addEventListener('change', () => { if (!frame) { last = 0; frame = requestAnimationFrame(tick); } });
 
   return { analyzed };

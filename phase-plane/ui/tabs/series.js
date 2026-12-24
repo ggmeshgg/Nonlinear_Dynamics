@@ -20,7 +20,7 @@ const S = {
   hover: null,      // { part: 'fwd' | 'bwd', k, from: 'plot' | 'plane' }
   other: -1,        // a different trajectory under the pointer on the plane (a click selects it)
 };
-let app, cv, c, W = 0, H = 0, ui = {}, map = null, pan = null;
+let app, cv, c, cp, W = 0, H = 0, ui = {}, map = null, pan = null;
 
 const num = (v, d = 4) => isFinite(v) ? String(+v.toPrecision(d)).replace('-', '−') : String(v);
 // a small error as m·10ⁿ
@@ -182,8 +182,8 @@ function draw() {
   const L = 54, R = 12, T = 8, B = 22, gap = 10, hS = Math.max(20, (H - T - B - gap) / 2);
   const X = t => L + (t - t0) / (t1 - t0) * (W - L - R);
   const boxes = [{ x: L, y: T, w: W - L - R, h: hS }, { x: L, y: T + hS + gap, w: W - L - R, h: hS }];
-  map = { X, t0, t1, L, R, boxes };
   const nm = names(), Ys = [];
+  map = { X, t0, t1, L, R, boxes, Ys };
   // a period, shaded across both strips: the last one of the forward part, when the trajectory has settled
   const p = S.period, cyc = p && p !== 'pending' && p.cycle && p.settled ? p.cycle : null;
   const tEnd = d.ends.fwd.t;
@@ -244,6 +244,48 @@ function draw() {
       series(part).forEach((v, s) => { c.fillStyle = C.accent; c.beginPath(); c.arc(px, Ys[s](v[h.k]), 3.5, 0, 2 * Math.PI); c.fill(); });
     }
   }
+}
+
+// ---------- the moving point: the one ui/anim.js runs along this trajectory on the plane, at the same t ----------
+
+// the time in the data (0 … tf) that shows clock t in a plot reaching to t1: t itself while the data and the plot last,
+// else the latest time there a whole number of periods T earlier (T = 0: not periodic); null when there is none
+export function dataTime(t, tf, t1, T) {
+  const top = Math.min(tf, t1);
+  if (t <= top) return t;
+  const s = T > 0 ? t - Math.ceil((t - top) / T) * T : -1;
+  return s >= 0 ? s : null;
+}
+
+function clock(now) {
+  if (!S.on || !cp) return;
+  const o = cp.getContext('2d');
+  o.setTransform(1, 0, 0, 1, 0, 0); o.clearRect(0, 0, cp.width, cp.height);
+  const d = S.data, me = now && map && d && !S.cur.live && now.of(S.cur.index), f = d && d.fwd, n = d ? f.t.length : 0;
+  if (!me || n < 2) return;
+  const tf = f.t[n - 1], p = S.period, V = series(f), { X, t0, t1, boxes, Ys } = map;
+  const T = d.ends.fwd.lap ? tf : p && p !== 'pending' && p.cycle && p.settled ? p.cycle.period : 0;
+  let t, k = n - 1, u = 0;   // the point: between samples k and k + 1, the fraction u of the way
+  if (me.rest && now.t > tf) t = now.t;   // at rest: it keeps its last value
+  else {
+    t = dataTime(now.t, tf, t1, T);
+    if (t == null) return;
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (f.t[m] <= t) lo = m; else hi = m; }
+    k = lo; u = (t - f.t[lo]) / (f.t[hi] - f.t[lo] || 1);
+  }
+  if (t < t0 || t > t1) return;
+  const mix = v => u ? v[k] + u * (v[k + 1] - v[k]) : v[k];
+  // a whole number of periods back the state must be the same: not so before the trajectory has settled
+  if (t !== now.t && Math.hypot(mix(f.x) - me.p[0], mix(f.y) - me.p[1]) > 4 * app.view.s) return;
+  const C = colors();
+  o.setTransform(app.DPR, 0, 0, app.DPR, 0, 0);
+  o.globalAlpha = now.alpha; o.fillStyle = C.traj; o.strokeStyle = C.canvas; o.lineWidth = 2;
+  V.forEach((v, s) => {
+    const y = Ys[s](mix(v)), box = boxes[s];
+    if (y < box.y || y > box.y + box.h) return;
+    o.beginPath(); o.arc(X(t), y, 6, 0, 2 * Math.PI); o.fill(); o.stroke();
+  });
 }
 
 // mean distance in px between consecutive visible samples
@@ -341,6 +383,7 @@ function drawPlane(ctx, a, C) {
 function resize() {
   if (!cv) return;
   [W, H] = fitCanvas(cv, app.DPR);
+  fitCanvas(cp, app.DPR);
   draw();
 }
 
@@ -363,7 +406,12 @@ export default {
     ui.info = el.querySelector('.tsinfo');
     cv = document.createElement('canvas');
     cv.className = 'tsplot';
-    el.appendChild(cv);
+    cp = document.createElement('canvas');
+    cp.className = 'tspoint';
+    const box = document.createElement('div');
+    box.className = 'tsbox';
+    box.append(cv, cp);
+    el.appendChild(box);
     c = cv.getContext('2d');
     ui.coord.addEventListener('change', () => { S.coord = ui.coord.value; S.hover = null; render(); app.saveURL(); });
     ui.fit.addEventListener('click', () => { S.tv = null; draw(); });
@@ -405,6 +453,7 @@ export default {
   resize,
   analyzed() { if (S.on) compute(); },
   draw: drawPlane,
+  clock,
 
   // URL "ts": open, then the selected seed's index (empty: the last one) and ":r" for r, θ
   save: () => S.on ? { ts: (traj.index ?? '') + (S.coord === 'rt' ? ':r' : '') } : null,
